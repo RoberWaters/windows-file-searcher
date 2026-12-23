@@ -295,11 +295,70 @@ mod tests {
             assert!(!can("O:SYG:SYD:(A;;FA;;;SY)"));
             assert!(!can(&format!("O:SYG:SYD:(D;;FA;;;{0})(A;;FA;;;{0})", me())));
             assert!(!can("O:SYG:SYD:"));
+            // Listar sin sincronizar, como en algunas carpetas del sistema.
+            assert!(!can("O:SYG:SYD:P(A;OICI;CCDCSWWPLORC;;;WD)"));
             c.write(&[1, 0, 0, 0, 1], &stop).unwrap();
             // Desconectar descarta lo que el cliente no haya leído.
             std::thread::sleep(Duration::from_millis(100));
             c.disconnect();
         });
+    }
+
+    /// Compara nuestra decisión con lo que ocurre al abrir cada carpeta real.
+    #[test]
+    #[ignore = "recorre el disco durante un minuto"]
+    fn coincide_con_lo_que_permite_windows() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const READ_CONTROL: u32 = 0x2_0000;
+        const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let (name, stop) = (name("e"), Event::new().unwrap());
+        let mut l = Listener::named(&name, &me()).unwrap();
+        let c = Connection::open_unchecked(&name).unwrap();
+        let s = l.accept(&stop).unwrap();
+        c.write(&[0; 4], &stop).unwrap();
+        s.read_frame(4, &stop, None).unwrap();
+        let token = s.client_token().unwrap();
+        let start = Instant::now();
+        let mut queue = std::collections::VecDeque::from([std::path::PathBuf::from(r"C:\")]);
+        let (mut open, mut closed, mut unknown, mut wrong) = (0, 0, 0, Vec::new());
+        while let Some(dir) = queue.pop_front()
+            && start.elapsed() < Duration::from_secs(55)
+        {
+            let listing = std::fs::read_dir(&dir);
+            let allowed = match &listing {
+                Ok(_) => true,
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => false,
+                Err(_) => continue,
+            };
+            let handle = std::fs::OpenOptions::new()
+                .access_mode(READ_CONTROL)
+                .custom_flags(BACKUP_SEMANTICS)
+                .open(&dir);
+            match handle.and_then(|h| crate::security::read_descriptor(&h.into())) {
+                Ok(sd) if token.can_list(&sd) != allowed => wrong.push((allowed, dir.clone())),
+                Ok(_) if allowed => open += 1,
+                Ok(_) => closed += 1,
+                Err(_) => unknown += 1,
+            }
+            for e in listing.into_iter().flatten().flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    queue.push_back(e.path());
+                }
+            }
+        }
+        println!(
+            "{open} abiertas, {closed} cerradas, {unknown} sin permisos legibles, {} pendientes",
+            queue.len()
+        );
+        for (allowed, dir) in wrong.iter().take(20) {
+            println!(
+                "  Windows {allowed}, filtro {}: {}",
+                !allowed,
+                dir.display()
+            );
+        }
+        println!("{} discrepancias", wrong.len());
+        assert!(wrong.iter().all(|w| w.0), "el filtro muestra de más");
     }
 
     #[test]

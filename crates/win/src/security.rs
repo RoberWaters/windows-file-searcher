@@ -24,6 +24,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_LIST_DIRECTORY,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdType, OpenFileById, READ_CONTROL,
+    SYNCHRONIZE,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{BOOL, PCWSTR, PWSTR};
@@ -91,7 +92,9 @@ impl Token {
             AccessCheck(
                 PSECURITY_DESCRIPTOR(sd.0.as_ptr().cast_mut().cast()),
                 raw(&self.0),
-                FILE_LIST_DIRECTORY.0,
+                // Windows pide ambos para abrir una carpeta con normalidad. Algunas
+                // del sistema conceden solo el primero, y el Explorador no las abre.
+                FILE_LIST_DIRECTORY.0 | SYNCHRONIZE.0,
                 &mapping,
                 Some(privileges.as_mut_ptr().cast::<PRIVILEGE_SET>()),
                 &mut len,
@@ -178,7 +181,7 @@ pub fn directory_security(
     Ok((identity()? == Some((seq, id))).then_some((id, sd)))
 }
 
-fn read_descriptor(h: &OwnedHandle) -> io::Result<Descriptor> {
+pub(crate) fn read_descriptor(h: &OwnedHandle) -> io::Result<Descriptor> {
     let what = OWNER_SECURITY_INFORMATION
         | GROUP_SECURITY_INFORMATION
         | DACL_SECURITY_INFORMATION

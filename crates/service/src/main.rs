@@ -28,6 +28,8 @@ use windows_service::{define_windows_service, service_dispatcher};
 const HELP: &str = "\
 buscador-servicio consola [--segundos N] [--datos CARPETA]   en primer plano, sin instalar
 buscador-servicio instalar --usuario SID                     instala e inicia el servicio
+buscador-servicio autorizar --usuario SID                    permite buscar a otro usuario
+buscador-servicio desautorizar --usuario SID                 deja de permitírselo
 buscador-servicio desinstalar                                lo detiene y lo elimina todo
 Todas requieren permisos de administrador.";
 
@@ -50,6 +52,10 @@ fn main() {
             Some(sid) => {
                 install::install(&sid).map(|()| println!("Servicio instalado y en marcha."))
             }
+            None => Err("falta --usuario".into()),
+        },
+        Some(c @ ("autorizar" | "desautorizar")) => match value("--usuario") {
+            Some(sid) => install::authorize(&sid, c == "autorizar").map(|()| println!("Hecho.")),
             None => Err("falta --usuario".into()),
         },
         Some("desinstalar") => install::uninstall().map(|()| println!("Servicio eliminado.")),
@@ -127,7 +133,7 @@ fn run_service(data: PathBuf, log: &Arc<Log>) -> Res<()> {
     })?;
     let _ = status.set(handle);
     handle.set_service_status(state(ServiceState::Running, 0))?;
-    let text = std::fs::read_to_string(data.join("usuarios.txt"))?;
+    let text = std::fs::read_to_string(data.join(install::USERS))?;
     let users = text
         .lines()
         .map(str::trim)

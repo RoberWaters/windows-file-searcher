@@ -7,13 +7,16 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows_service::service::{
-    ServiceAccess, ServiceAction, ServiceActionType, ServiceErrorControl, ServiceFailureActions,
-    ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceState, ServiceType,
+    Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceErrorControl,
+    ServiceFailureActions, ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceState,
+    ServiceType,
 };
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
 pub const NAME: &str = "Buscador";
 pub const EXE: &str = "buscador-servicio.exe";
+/// Usuarios autorizados, uno por línea.
+pub const USERS: &str = "usuarios.txt";
 type Res<T> = Result<T, Box<dyn Error>>;
 
 fn folder() -> Res<PathBuf> {
@@ -64,7 +67,7 @@ fn install_in(dir: &Path, sid: &str) -> Res<()> {
     std::fs::copy(std::env::current_exe()?, &exe)?;
     let data = data_dir(dir);
     setup::create_private_dir(&data)?;
-    std::fs::write(data.join("usuarios.txt"), format!("{sid}\n"))?;
+    std::fs::write(data.join(USERS), format!("{sid}\n"))?;
 
     let access = ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE;
     let manager = ServiceManager::local_computer(None::<&str>, access)?;
@@ -99,6 +102,40 @@ fn install_in(dir: &Path, sid: &str) -> Res<()> {
     Ok(())
 }
 
+/// Permite buscar a otro usuario, o deja de permitírselo, y reinicia el servicio
+/// para aplicarlo.
+pub fn authorize(sid: &str, allow: bool) -> Res<()> {
+    if !valid_sid(sid) {
+        return Err(format!("identificador de usuario no válido: {sid}").into());
+    }
+    let file = data_dir(&folder()?).join(USERS);
+    let text = std::fs::read_to_string(&file)
+        .map_err(|e| format!("el servicio no está instalado o falta permiso: {e}"))?;
+    let mut users: Vec<&str> = text.lines().map(str::trim).filter(|u| *u != sid).collect();
+    if allow {
+        users.push(sid);
+    }
+    std::fs::write(&file, users.join("\n") + "\n")?;
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+    let access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::START;
+    let service = manager.open_service(NAME, access)?;
+    let _ = service.stop();
+    wait_stopped(&service)?;
+    service.start::<OsString>(&[])?;
+    Ok(())
+}
+
+fn wait_stopped(service: &Service) -> Res<()> {
+    let limit = Instant::now() + Duration::from_secs(30);
+    while service.query_status()?.current_state != ServiceState::Stopped {
+        if Instant::now() > limit {
+            return Err("el servicio no se detuvo a tiempo".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
+}
+
 pub fn uninstall() -> Res<()> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
     let access = ServiceAccess::QUERY_STATUS
@@ -116,13 +153,7 @@ pub fn uninstall() -> Res<()> {
             return Err(format!("el servicio {NAME} pertenece a otro programa").into());
         }
         let _ = service.stop();
-        let limit = Instant::now() + Duration::from_secs(30);
-        while service.query_status()?.current_state != ServiceState::Stopped {
-            if Instant::now() > limit {
-                return Err("el servicio no se detuvo a tiempo".into());
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
+        wait_stopped(&service)?;
         service.delete()?;
     }
     let limit = Instant::now() + Duration::from_secs(10);

@@ -53,7 +53,8 @@ buscador vivo
 
 `buscador-servicio instalar --usuario SID` lo instala y `desinstalar` lo elimina
 todo: el servicio y `Archivos de programa\Buscador`. El SID propio se obtiene con
-`whoami /user`.
+`whoami /user`. Con `autorizar --usuario SID` y `desautorizar --usuario SID` se
+añaden o quitan otros usuarios sin reinstalar.
 
 **Unidades.** NTFS se sigue con el diario de cambios (USN Journal). exFAT y FAT32
 se vigilan con `ReadDirectoryChangesW`. Si el diario se desborda o se recrea, se
@@ -126,7 +127,7 @@ Mismo equipo, servicio en primer plano y cliente sin permisos de administrador.
 | Ráfaga de 5000 archivos nuevos | completa 0,01-0,1 s después | |
 | Indexar desde cero | 3,2 s | 15 s |
 | Arrancar con el índice guardado | 0,2-0,6 s | |
-| CPU en reposo | 0,2-1,6 % de un núcleo | ≈ 0 % |
+| CPU en reposo | 0,1-1,6 % de un núcleo | ≈ 0 % |
 | Memoria del proceso | 110 MB | 200 MB |
 
 Windows puede pasar a los núcleos lentos un programa que no está en primer plano.
@@ -135,6 +136,17 @@ El servicio pide velocidad normal para evitarlo: sin ello, el p99 subía a 17,5 
 Tras miles de cambios, una parada y un arranque, de 1,4 millones de entradas solo
 entre 4 y 6 no coincidían con el estado del disco, en archivos que otros programas
 sustituyen continuamente y mientras el seguimiento ya estaba detenido.
+
+Instalado como servicio real, los tiempos son los mismos (p99 de 7,5 ms). Se
+recupera de un cierre forzado y al desinstalarlo no deja servicio, carpeta ni
+procesos.
+
+Privacidad, probada con una segunda cuenta de Windows sin permisos de
+administrador: no vio un archivo guardado en el perfil de otro usuario ni pudo
+abrir su pipe. Al abrir después las carpetas de unos 20.000 resultados
+aparecieron 10 que el Explorador no deja listar, en una carpeta del sistema. Ya
+está corregido: comparado con lo que Windows permite en 206.383 carpetas, el
+filtro coincide en todas.
 
 Al verificar desde una aplicación empaquetada (MSIX), Windows le muestra una
 vista combinada de `AppData`. El recorrido ve entonces rutas que en la MFT están

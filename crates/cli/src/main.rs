@@ -18,6 +18,7 @@ buscador indexar  [--unidad C | --carpeta RUTA] [--indice ARCHIVO]
 buscador buscar   CONSULTA... [--indice ARCHIVO] [--max N]
 buscador consola  [--indice ARCHIVO]
 buscador vivo     [--max N]              busca a través del servicio
+buscador comprobar-permisos TEXTO... [--ajeno SID]
 buscador medir-servicio [--informe ARCHIVO]
 buscador verificar [--unidad C]
 buscador medir    [--unidad C | --carpeta RUTA | --sintetico N | --guardado] [--informe ARCHIVO] [--verificar]
@@ -37,6 +38,7 @@ pub struct Args {
     max: Option<usize>,
     verify: bool,
     saved: bool,
+    other: Option<String>,
 }
 
 fn parse() -> Res<Args> {
@@ -58,6 +60,7 @@ fn parse() -> Res<Args> {
             "--informe" => a.report = Some(value()?.into()),
             "--sintetico" => a.synthetic = Some(value()?.parse()?),
             "--max" => a.max = Some(value()?.parse()?),
+            "--ajeno" => a.other = Some(value()?),
             "--verificar" => a.verify = true,
             "--guardado" => a.saved = true,
             _ if s.starts_with("--") => return Err(format!("opción desconocida: {s}").into()),
@@ -149,6 +152,7 @@ fn main() {
             Ok(())
         }
         "medir" => measure::run(&a),
+        "comprobar-permisos" => live::audit(&a.text, a.other.as_deref()),
         "vivo" => live::console(a.max.unwrap_or(15)),
         "medir-servicio" => measure::to_report(&a, live::measure),
         _ => {

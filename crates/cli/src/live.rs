@@ -4,9 +4,16 @@ use crate::Res;
 use crate::measure::{Report, TYPED, percentiles};
 use buscador_core::index::flags::DIR;
 use buscador_core::protocol::{Item, Request, Response};
+use buscador_core::text::wtf8_to_utf16;
 use buscador_win::client::Client;
+use buscador_win::pipe::{Connection, name_for};
+use buscador_win::security::Token;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fmt::Write;
 use std::io::{BufRead, Write as _};
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 fn connect() -> Res<Client> {
@@ -67,6 +74,59 @@ pub fn console(max: usize) -> Res<()> {
         }
         println!("— {total} coincidencias en {dt:.2?}");
     }
+}
+
+/// Comprueba, con la identidad de quien lo ejecuta, que todo lo que devuelve el
+/// servicio está en carpetas que de verdad puede abrir.
+pub fn audit(texts: &[String], other: Option<&str>) -> Res<()> {
+    println!("Usuario: {}", Token::current()?.sid()?);
+    if let Some(sid) = other {
+        let r = match Connection::open_unchecked(&name_for(sid)) {
+            Ok(_) => "ABIERTO".into(),
+            Err(e) => format!("cerrado ({e})"),
+        };
+        println!("Canal de otro usuario: {r}");
+    }
+    let c = connect()?;
+    let t = Instant::now();
+    while status(&c)?.iter().any(|v| v.indexing) && t.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let path = |i: &Item| PathBuf::from(OsString::from_wide(&wtf8_to_utf16(&i.path)));
+    for text in texts {
+        let (total, _, items) = ask(&c, text, 20)?;
+        println!("«{text}»: {total}");
+        for i in &items {
+            println!("    {}", path(i).display());
+        }
+    }
+    // Abrir cada carpeta es la prueba definitiva, sin pasar por el servicio.
+    let mut dirs: HashMap<PathBuf, bool> = HashMap::new();
+    let (mut seen, mut bad) = (HashSet::new(), 0);
+    let letters = ('a'..='z').map(String::from);
+    for text in TYPED.iter().map(|t| t.to_string()).chain(letters) {
+        for p in ask(&c, &text, 500)?.2.iter().map(path) {
+            let denied = p.ancestors().skip(1).any(|d| {
+                *dirs.entry(d.to_owned()).or_insert_with(|| {
+                    let r = std::fs::read_dir(d);
+                    r.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+                })
+            });
+            if denied && !seen.contains(&p) {
+                bad += 1;
+                if bad <= 10 {
+                    println!("    INDEBIDO: {}", p.display());
+                }
+            }
+            seen.insert(p);
+        }
+    }
+    let n = dirs.len();
+    println!(
+        "{} resultados distintos, {n} carpetas abiertas: {bad} indebidos",
+        seen.len()
+    );
+    Ok(())
 }
 
 /// Repite la búsqueda hasta que `ok` acepte el resultado.
