@@ -1,0 +1,26 @@
+[package]
+name = "buscador-core"
+description = "Índice y motor de búsqueda de archivos, sin dependencias de interfaz"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytemuck = { version = "1", features = ["extern_crate_alloc"] }
+crc32fast = "1"
+memchr = "2.8"
+nucleo-matcher = "0.3.1"
+rayon = "1.12"
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+criterion = "0.8"
+fst = "0.4.7"
+
+[[bench]]
+name = "algoritmos"
+harness = false

@@ -1,0 +1,649 @@
+//! Búsqueda por escaneo paralelo del bloque de nombres.
+//!
+//! 1. Pasada directa: `memmem` (SIMD, elegido en tiempo de ejecución) recorre los
+//!    nombres por bloques y clasifica cada coincidencia. A la vez comprueba las
+//!    iniciales («vsc» → «Visual Studio Code»).
+//! 2. Pasada difusa con nucleo, solo si la primera encuentra pocos resultados.
+//!
+//! Los bloques comparten la peor puntuación que aún puede entrar en la lista. Las
+//! coincidencias que no pueden superarla solo se cuentan, lo que abarata las
+//! consultas de una o dos letras, que coinciden con cientos de miles de nombres.
+//!
+//! Cada bloque comprueba antes de empezar si la consulta se ha cancelado.
+
+use crate::index::{Index, flags};
+use crate::text;
+use memchr::memmem::Finder;
+use nucleo_matcher::{Config, Matcher, Utf32Str};
+use rayon::prelude::*;
+use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+/// Entradas por bloque: menos de un milisegundo de trabajo cada uno.
+const BLOCK: u32 = 16_384;
+/// Con menos resultados directos que estos se intenta la búsqueda difusa.
+const ENOUGH: usize = 20;
+/// Con menos letras, la búsqueda difusa coincide con casi todo.
+const MIN_FUZZY: usize = 3;
+/// Puntuación mínima de nucleo por letra; por debajo, las letras están dispersas.
+const FUZZY_PER_CHAR: u32 = 18;
+
+/// Clase de coincidencia, de peor a mejor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Class {
+    Fuzzy = 1,
+    Substring,
+    WordStart,
+    Initials,
+    Prefix,
+    /// El nombre completo salvo la extensión.
+    Stem,
+    Exact,
+}
+
+/// Detecta si ha llegado una consulta más nueva.
+#[derive(Default)]
+pub struct Cancel(AtomicU64);
+
+impl Cancel {
+    /// Empieza una consulta e invalida las anteriores.
+    pub fn begin(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn stale(&self, ticket: u64) -> bool {
+        self.0.load(Ordering::Relaxed) != ticket
+    }
+}
+
+pub struct Query {
+    /// Texto completo normalizado; puntúa mejor si aparece tal cual.
+    full: Vec<u8>,
+    /// Palabras que deben aparecer todas, de más larga a más corta.
+    terms: Vec<Vec<u8>>,
+}
+
+impl Query {
+    pub fn new(input: &str) -> Self {
+        // El cero separa nombres en el índice, así que no puede buscarse.
+        let folded = text::fold_str(&input.replace('\0', " "));
+        let folded = String::from_utf8_lossy(&folded);
+        let mut terms: Vec<Vec<u8>> = folded
+            .split_whitespace()
+            .map(|t| t.as_bytes().to_vec())
+            .collect();
+        let full = terms.join(&b' ');
+        terms.sort_by_key(|t| Reverse(t.len()));
+        terms.dedup();
+        Query { full, terms }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.terms.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Hit {
+    pub score: u32,
+    /// A igualdad de puntos gana la entrada más antigua del índice.
+    pub id: Reverse<u32>,
+}
+
+impl Hit {
+    pub fn class(&self) -> u32 {
+        self.score >> 24
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct Results {
+    /// Los mejores, de mayor a menor puntuación.
+    pub hits: Vec<Hit>,
+    /// Coincidencias encontradas, aunque no se devuelvan todas.
+    pub total: usize,
+}
+
+/// Montículo acotado con los mejores resultados de un bloque.
+struct Top<'a> {
+    heap: BinaryHeap<Reverse<Hit>>,
+    limit: usize,
+    total: usize,
+    /// Puntuación que ya alcanzan `limit` resultados de algún bloque.
+    floor: &'a AtomicU32,
+}
+
+impl<'a> Top<'a> {
+    fn new(limit: usize, floor: &'a AtomicU32) -> Self {
+        Top {
+            heap: BinaryHeap::new(),
+            limit,
+            total: 0,
+            floor,
+        }
+    }
+
+    /// Indica si la entrada, con esta clase como máximo, ya no puede entrar en
+    /// la lista. Evita averiguar la clase exacta.
+    fn hopeless(&self, ix: &Index, id: u32, best: Class) -> bool {
+        score(ix, id, best, 0) < self.floor.load(Ordering::Relaxed)
+    }
+
+    fn add(&mut self, h: Hit) {
+        self.total += 1;
+        self.keep(h);
+    }
+
+    fn keep(&mut self, h: Hit) {
+        let changed = if self.heap.len() < self.limit {
+            self.heap.push(Reverse(h));
+            self.heap.len() == self.limit
+        } else {
+            match self.heap.peek_mut() {
+                Some(mut worst) if worst.0 < h => {
+                    *worst = Reverse(h);
+                    true
+                }
+                _ => false,
+            }
+        };
+        if changed {
+            self.raise();
+        }
+    }
+
+    fn raise(&self) {
+        if let Some(w) = self.heap.peek() {
+            // Evita escribir en memoria compartida si no hay mejora.
+            if w.0.score > self.floor.load(Ordering::Relaxed) {
+                self.floor.fetch_max(w.0.score, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn merge(mut self, other: Top) -> Self {
+        self.total += other.total;
+        for h in other.heap {
+            self.keep(h.0);
+        }
+        self
+    }
+
+    fn finish(self) -> Results {
+        let hits = self
+            .heap
+            .into_sorted_vec()
+            .into_iter()
+            .map(|r| r.0)
+            .collect();
+        Results {
+            hits,
+            total: self.total,
+        }
+    }
+}
+
+/// Busca en el índice. Devuelve `None` si la consulta se canceló.
+pub fn search(
+    ix: &Index,
+    q: &Query,
+    limit: usize,
+    cancel: &Cancel,
+    ticket: u64,
+) -> Option<Results> {
+    if q.is_empty() || limit == 0 {
+        return Some(Results::default());
+    }
+    let floor = AtomicU32::new(0);
+    let run = |pass: &(dyn Fn(u32, u32, &mut Top) + Sync)| -> Option<Top> {
+        let n = ix.len() as u32;
+        (0..n.div_ceil(BLOCK))
+            .into_par_iter()
+            .map(|b| {
+                if cancel.stale(ticket) {
+                    return None;
+                }
+                let mut top = Top::new(limit, &floor);
+                pass(b * BLOCK, ((b + 1) * BLOCK).min(n), &mut top);
+                Some(top)
+            })
+            .try_reduce(|| Top::new(limit, &floor), |a, b| Some(a.merge(b)))
+    };
+    let direct = Direct::new(ix, q);
+    let mut top = run(&|a, b, t| direct.block(a, b, t))?;
+    if top.total < ENOUGH && q.full.len() >= MIN_FUZZY {
+        let fuzzy = run(&|a, b, t| fuzzy_block(ix, q, &direct, a, b, t))?;
+        top = top.merge(fuzzy);
+    }
+    Some(top.finish())
+}
+
+struct Direct<'a> {
+    ix: &'a Index,
+    q: &'a Query,
+    finders: Vec<Finder<'a>>,
+    full: Finder<'a>,
+}
+
+impl<'a> Direct<'a> {
+    fn new(ix: &'a Index, q: &'a Query) -> Self {
+        let finders = q.terms.iter().map(|t| Finder::new(t.as_slice())).collect();
+        Direct {
+            ix,
+            q,
+            finders,
+            full: Finder::new(q.full.as_slice()),
+        }
+    }
+
+    fn block(&self, a: u32, b: u32, top: &mut Top) {
+        let ix = self.ix;
+        let single = self.finders.len() == 1;
+        if let [c] = self.q.full.as_slice()
+            && c.is_ascii_alphanumeric()
+        {
+            return self.letter_block(*c, a, b, top);
+        }
+        let base = ix.off[a as usize] as usize;
+        let hay = &ix.pool[base..ix.off[b as usize] as usize];
+        let mut id = a;
+        let mut pos = 0;
+        while let Some(p) = self.finders[0].find(&hay[pos..]) {
+            let at = (base + pos + p) as u32;
+            id = entry_at(&ix.off, id, b, at);
+            let next = ix.off[id as usize + 1] as usize;
+            if !ix.is_deleted(id) {
+                let inside = at as usize - ix.off[id as usize] as usize;
+                // Con varias palabras, la frase completa podría puntuar más.
+                if single && inside > 0 && top.hopeless(ix, id, Class::WordStart) {
+                    top.total += 1;
+                } else if let Some(class) = self.classify(id, inside) {
+                    top.add(Hit {
+                        score: score(ix, id, class, 0),
+                        id: Reverse(id),
+                    });
+                }
+            }
+            pos = next - base;
+            id += 1;
+        }
+        self.initials_block(a, b, top);
+    }
+
+    /// Una sola letra: la máscara de caracteres ya dice qué nombres la tienen.
+    fn letter_block(&self, c: u8, a: u32, b: u32, top: &mut Top) {
+        let ix = self.ix;
+        let bit = text::char_mask(&[c]);
+        for id in a..b {
+            let i = id as usize;
+            if ix.mask[i] & bit == 0 || ix.is_deleted(id) {
+                continue;
+            }
+            let first = ix.pool[ix.off[i] as usize] == c;
+            if !first && top.hopeless(ix, id, Class::WordStart) {
+                top.total += 1;
+            } else if let Some(at) = if first {
+                Some(0)
+            } else {
+                memchr::memchr(c, ix.folded(id))
+            } && let Some(class) = self.classify(id, at)
+            {
+                top.add(Hit {
+                    score: score(ix, id, class, 0),
+                    id: Reverse(id),
+                });
+            }
+        }
+    }
+
+    /// Clase de una entrada que contiene el primer término en la posición `at`.
+    fn classify(&self, id: u32, at: usize) -> Option<Class> {
+        let name = self.ix.folded(id);
+        let mut class = self.place(id, name, &self.finders[0], &self.q.terms[0], at);
+        if self.finders.len() > 1 {
+            for (f, t) in self.finders.iter().zip(&self.q.terms).skip(1) {
+                class = class.min(self.place(id, name, f, t, f.find(name)?));
+            }
+            // Varias palabras sueltas nunca superan a la frase completa.
+            class = class.min(Class::WordStart);
+            if let Some(p) = self.full.find(name) {
+                class = class.max(self.place(id, name, &self.full, &self.q.full, p));
+            }
+        }
+        Some(class)
+    }
+
+    /// Mejor posición del término dentro del nombre, a partir de la primera.
+    fn place(&self, id: u32, name: &[u8], f: &Finder, term: &[u8], first: usize) -> Class {
+        if first == 0 {
+            return match name.get(term.len()) {
+                None => Class::Exact,
+                Some(b'.') if !name[term.len() + 1..].contains(&b'.') => Class::Stem,
+                _ => Class::Prefix,
+            };
+        }
+        let mut at = first;
+        loop {
+            if self.starts_word(id, name, at) {
+                return Class::WordStart;
+            }
+            match name.get(at + 1..).and_then(|rest| f.find(rest)) {
+                Some(p) => at += 1 + p,
+                None => return Class::Substring,
+            }
+        }
+    }
+
+    fn starts_word(&self, id: u32, name: &[u8], at: usize) -> bool {
+        let Some(&prev) = at.checked_sub(1).and_then(|p| name.get(p)) else {
+            return true;
+        };
+        if prev < 128 && !prev.is_ascii_alphanumeric() {
+            return true;
+        }
+        // «camelCase»: mayúscula tras minúscula. Sin datos si hay nombre aparte.
+        let base = self.ix.off[id as usize] as usize;
+        self.ix.flags(id) & flags::ALT == 0
+            && self.ix.is_upper(base + at)
+            && !self.ix.is_upper(base + at - 1)
+    }
+
+    fn initials_block(&self, a: u32, b: u32, top: &mut Top) {
+        let [term] = self.q.terms.as_slice() else {
+            return;
+        };
+        if !(2..=8).contains(&term.len()) {
+            return;
+        }
+        let ix = self.ix;
+        for id in a..b {
+            // Casi todas las entradas se descartan con la primera letra.
+            if ix.pool[ix.off[id as usize] as usize] == term[0]
+                && !ix.is_deleted(id)
+                && self.matches_initials(id, term)
+            {
+                top.add(Hit {
+                    score: score(ix, id, Class::Initials, 0),
+                    id: Reverse(id),
+                });
+            }
+        }
+    }
+
+    /// Las letras aparecen en orden y la primera inicia una palabra. Al teclear
+    /// con prisa rara vez falla la primera letra, y exigirla evita puntuar decenas
+    /// de miles de nombres que solo coinciden por azar.
+    fn scattered(&self, id: u32, name: &[u8], term: &[u8]) -> bool {
+        let start = memchr::memchr_iter(term[0], name).find(|p| self.starts_word(id, name, *p));
+        let Some(start) = start else { return false };
+        let mut want = term[1..].iter();
+        let mut next = want.next();
+        for c in &name[start + 1..] {
+            match next {
+                Some(w) if w == c => next = want.next(),
+                Some(_) => {}
+                None => break,
+            }
+        }
+        next.is_none()
+    }
+
+    /// Las primeras palabras empiezan, en orden, por las letras del término.
+    fn matches_initials(&self, id: u32, term: &[u8]) -> bool {
+        let name = self.ix.folded(id);
+        let mut want = term.iter();
+        let mut next = want.next();
+        for (i, c) in name.iter().enumerate() {
+            let Some(w) = next else { break };
+            if (*c >= 128 || c.is_ascii_alphanumeric()) && self.starts_word(id, name, i) {
+                if c != w {
+                    return false;
+                }
+                next = want.next();
+            }
+        }
+        // Si además lo contiene seguido, ya lo contó la pasada directa.
+        next.is_none() && self.finders[0].find(name).is_none()
+    }
+}
+
+/// Entrada que contiene la posición `at`, buscando desde `from`. Las
+/// coincidencias suelen estar cerca, así que se avanza a saltos crecientes.
+fn entry_at(off: &[u32], from: u32, end: u32, at: u32) -> u32 {
+    let mut lo = from as usize;
+    let mut step = 1;
+    while lo + step < end as usize && off[lo + step] <= at {
+        lo += step;
+        step *= 2;
+    }
+    let hi = (lo + step).min(end as usize);
+    (lo + off[lo + 1..=hi].partition_point(|o| *o <= at)) as u32
+}
+
+/// Clase en el byte alto; debajo, visibilidad, calidad difusa, brevedad y tipo.
+fn score(ix: &Index, id: u32, class: Class, quality: u32) -> u32 {
+    let f = ix.flags(id);
+    let visible = u32::from(f & (flags::HIDDEN | flags::SYSTEM) == 0);
+    let len = (ix.off[id as usize + 1] - ix.off[id as usize]).min(255);
+    (class as u32) << 24
+        | visible << 23
+        | quality.min(0x3FFF) << 9
+        | (255 - len) << 1
+        | u32::from(f & flags::DIR != 0)
+}
+
+thread_local! {
+    /// El comparador reserva unos 135 KiB, por eso se reutiliza en cada hilo.
+    static MATCHER: RefCell<(Matcher, Vec<char>, Vec<u8>)> =
+        RefCell::new((Matcher::new(Config::DEFAULT), Vec::new(), Vec::new()));
+}
+
+fn fuzzy_block(ix: &Index, q: &Query, direct: &Direct, a: u32, b: u32, top: &mut Top) {
+    let want = text::char_mask(&q.full) & !text::char_mask(b" ");
+    let terms: Vec<Vec<char>> = q
+        .terms
+        .iter()
+        .map(|t| String::from_utf8_lossy(t).chars().collect())
+        .collect();
+    let letters: usize = terms.iter().map(Vec::len).sum();
+    MATCHER.with_borrow_mut(|(matcher, chars, name)| {
+        for id in a..b {
+            if ix.mask[id as usize] & want != want || ix.is_deleted(id) {
+                continue;
+            }
+            let folded = ix.folded(id);
+            if !q.terms.iter().all(|t| direct.scattered(id, folded, t))
+                || direct.finders.iter().all(|f| f.find(folded).is_some())
+                || matches!(q.terms.as_slice(), [t] if direct.matches_initials(id, t))
+            {
+                continue;
+            }
+            // Con el nombre original, nucleo premia los cambios de mayúscula.
+            name.clear();
+            if ix.flags(id) & flags::ALT == 0 {
+                ix.name_into(id, name);
+            } else {
+                name.extend_from_slice(folded);
+            }
+            let Ok(s) = std::str::from_utf8(name) else {
+                continue;
+            };
+            let hay = Utf32Str::new(s, chars);
+            let mut needle_buf = Vec::new();
+            let points: Option<u32> = q
+                .terms
+                .iter()
+                .map(|t| {
+                    let t = std::str::from_utf8(t).ok()?;
+                    matcher
+                        .fuzzy_match(hay, Utf32Str::new(t, &mut needle_buf))
+                        .map(u32::from)
+                })
+                .sum();
+            if let Some(p) = points.filter(|p| *p >= FUZZY_PER_CHAR * letters as u32) {
+                top.add(Hit {
+                    score: score(ix, id, Class::Fuzzy, p),
+                    id: Reverse(id),
+                });
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::{Meta, NONE, Segment};
+
+    fn index(names: &[&str]) -> Index {
+        let mut s = Segment::default();
+        for (i, n) in names.iter().enumerate() {
+            let parent = if i == 0 { NONE } else { 0 };
+            s.push(
+                n.as_bytes(),
+                Meta {
+                    parent,
+                    record: NONE,
+                    size: 0,
+                    mtime: 0,
+                    flags: 0,
+                },
+            );
+        }
+        Index::from_segments("C:\\", vec![s]).unwrap()
+    }
+
+    fn names(ix: &Index, q: &str) -> Vec<String> {
+        let c = Cancel::default();
+        let t = c.begin();
+        let r = search(ix, &Query::new(q), 50, &c, t).unwrap();
+        r.hits.iter().map(|h| ix.name(h.id.0)).collect()
+    }
+
+    #[test]
+    fn ordena_por_clase() {
+        let ix = index(&[
+            "",
+            "autocode.txt",
+            "my code.txt",
+            "Code Runner",
+            "code.exe",
+            "Code",
+            "vsCode.lnk",
+            "nada",
+        ]);
+        assert_eq!(
+            names(&ix, "code"),
+            [
+                "Code",
+                "code.exe",
+                "Code Runner",
+                "vsCode.lnk",
+                "my code.txt",
+                "autocode.txt"
+            ]
+        );
+    }
+
+    #[test]
+    fn iniciales_acentos_y_varias_palabras() {
+        let ix = index(&[
+            "",
+            "Visual Studio Code.lnk",
+            "Presentación Final 2024.pptx",
+            "vscaner",
+        ]);
+        assert_eq!(names(&ix, "vsc"), ["vscaner", "Visual Studio Code.lnk"]);
+        assert_eq!(names(&ix, "PRESENTACION"), ["Presentación Final 2024.pptx"]);
+        assert_eq!(
+            names(&ix, "2024 presentación"),
+            ["Presentación Final 2024.pptx"]
+        );
+        assert_eq!(names(&ix, "code studio visual"), ["Visual Studio Code.lnk"]);
+        assert!(names(&ix, "visual 2024").is_empty());
+    }
+
+    #[test]
+    fn difusa_tolera_letras_omitidas() {
+        let ix = index(&["", "Presupuesto.xlsx", "zzpzzrzzszzpzz.bin"]);
+        assert_eq!(names(&ix, "presuesto"), ["Presupuesto.xlsx"]);
+        assert!(names(&ix, "prsp").iter().all(|n| n != "zzpzzrzzszzpzz.bin"));
+    }
+
+    #[test]
+    fn consultas_vacias_y_canceladas() {
+        let ix = index(&["", "a"]);
+        assert!(names(&ix, "").is_empty());
+        assert!(names(&ix, " \0 ").is_empty());
+        let c = Cancel::default();
+        let old = c.begin();
+        c.begin();
+        assert!(search(&ix, &Query::new("a"), 5, &c, old).is_none());
+    }
+
+    #[test]
+    fn omite_borradas() {
+        let mut ix = index(&["", "uno.txt", "uno.log"]);
+        ix.flags[1] |= flags::DELETED;
+        assert_eq!(names(&ix, "uno"), ["uno.log"]);
+    }
+
+    /// Descartar pronto no debe cambiar ni los mejores ni el recuento.
+    #[test]
+    fn el_descarte_temprano_no_altera_los_resultados() {
+        let ix = crate::synthetic::generate(60_000, 9);
+        let c = Cancel::default();
+        for q in ["a", "e", "7", "in", "re", "dll", "s"] {
+            let query = Query::new(q);
+            let few = search(&ix, &query, 25, &c, c.begin()).unwrap();
+            // Con un límite inalcanzable no se descarta nada.
+            let all = search(&ix, &query, ix.len(), &c, c.begin()).unwrap();
+            assert_eq!(few.total, all.total, "{q}");
+            assert_eq!(few.hits, all.hits[..25], "{q}");
+        }
+    }
+
+    /// El escaneo por bloques debe coincidir con una búsqueda ingenua.
+    #[test]
+    fn coincide_con_la_busqueda_ingenua() {
+        let ix = crate::synthetic::generate(60_000, 3);
+        for q in [
+            "a",
+            "in",
+            "dll",
+            "camion",
+            "windows_",
+            ".txt",
+            "c",
+            "reunion 1",
+        ] {
+            let query = Query::new(q);
+            let expected = (0..ix.len() as u32)
+                .filter(|i| {
+                    let n = String::from_utf8_lossy(ix.folded(*i)).into_owned();
+                    query
+                        .terms
+                        .iter()
+                        .all(|t| n.contains(std::str::from_utf8(t).unwrap()))
+                })
+                .count();
+            let direct = Direct::new(&ix, &query);
+            let floor = AtomicU32::new(0);
+            let mut top = Top::new(10, &floor);
+            for a in (0..ix.len() as u32).step_by(BLOCK as usize) {
+                direct.block(a, (a + BLOCK).min(ix.len() as u32), &mut top);
+            }
+            let initials = match query.terms.as_slice() {
+                [t] if t.len() >= 2 => (0..ix.len() as u32)
+                    .filter(|i| direct.matches_initials(*i, t))
+                    .count(),
+                _ => 0,
+            };
+            assert_eq!(top.total, expected + initials, "{q}");
+            assert!(expected > 0, "{q}");
+        }
+    }
+}
