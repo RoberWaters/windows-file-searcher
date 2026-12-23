@@ -4,13 +4,14 @@ use crate::log::Log;
 use buscador_core::ntfs;
 use buscador_core::storage::{self, Checkpoint};
 use buscador_core::{FileState, Index, walk};
-use buscador_win::drives::{Drive, Kind};
+use buscador_win::drives::Drive;
 use buscador_win::journal::{self, Journal};
 use buscador_win::removal::{self, Signals, Subscription};
 use buscador_win::security::{Descriptor, directory_security};
 use buscador_win::volume::LiveVolume;
 use buscador_win::watch::{Changes, Watcher};
 use std::collections::HashMap;
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,8 +22,10 @@ use std::time::{Duration, Instant};
 const PAUSE: Duration = Duration::from_millis(250);
 /// Cambios que se aplican de una vez, para bloquear poco a las búsquedas.
 const BATCH: usize = 256;
-/// Sin diario, cada cuánto se vuelve a leer la unidad.
-const RESCAN: Duration = Duration::from_secs(600);
+/// Sin diario, cada cuánto se comprueba si alguien lo ha activado.
+const RECHECK: Duration = Duration::from_secs(600);
+/// Tiempo de sobra para que Windows escriba en el disco lo pendiente.
+const SETTLE: Duration = Duration::from_secs(10);
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -124,8 +127,23 @@ impl Volume {
         self.signals.stop.is_set()
     }
 
-    fn removable(&self) -> bool {
-        self.drive.kind == Kind::Removable
+    /// Pide a Windows que avise antes de expulsar la unidad. Se hace con todas:
+    /// los discos USB externos figuran como fijos.
+    fn watch_removal(&self, file: &File, log: &Log) -> Option<Subscription> {
+        removal::subscribe(file, &self.signals)
+            .inspect_err(|e| {
+                let letter = self.drive.letter;
+                log.line(&format!("{letter}: sin aviso de expulsión: {e}"));
+            })
+            .ok()
+    }
+
+    fn compact(&self) -> io::Result<()> {
+        if self.index().wasteful() {
+            let small = self.index().compacted().map_err(io::Error::other)?;
+            self.replace(small);
+        }
+        Ok(())
     }
 
     // ---------------------------------------------------------------- NTFS
@@ -138,10 +156,7 @@ impl Volume {
     ) -> io::Result<()> {
         let letter = self.drive.letter;
         let vol = LiveVolume(ntfs::Volume::open(letter)?);
-        if self.removable() {
-            // Sin aviso todo funciona igual, salvo que Windows no podrá expulsarla.
-            *removal = removal::subscribe(vol.0.file(), &self.signals).ok();
-        }
+        *removal = self.watch_removal(vol.0.file(), log);
         let cluster = ntfs::cluster_size(&vol)?;
         let mut journal = Journal::open(letter)?;
         let file = data.join(format!("{letter}.idx"));
@@ -150,11 +165,7 @@ impl Volume {
             let info = match journal.info() {
                 Ok(i) => i,
                 Err(journal::Error::Inactive) => {
-                    log.line(&format!(
-                        "{letter}: sin diario de cambios; se releerá cada 10 min"
-                    ));
-                    self.scan(&vol, log)?;
-                    self.signals.stop.wait(RESCAN);
+                    self.follow_without_journal(&vol, cluster, &journal, log)?;
                     continue;
                 }
                 Err(e) => return Err(journal_error(e)),
@@ -297,10 +308,7 @@ impl Volume {
             if caught_up {
                 self.live.store(true, Ordering::Relaxed);
             }
-            if self.index().wasteful() {
-                let small = self.index().compacted().map_err(io::Error::other)?;
-                self.replace(small);
-            }
+            self.compact()?;
             let due = saved.is_none_or(|s| from - s > save_every);
             if stop.is_set() || (caught_up && due) {
                 let at = Checkpoint {
@@ -329,6 +337,55 @@ impl Volume {
                 }
             }
         }
+    }
+
+    /// Sigue un volumen NTFS cuyo diario está desactivado, algo habitual en discos
+    /// externos. No lo activa: eso cambiaría un disco de quien lo usa. Termina
+    /// cuando se pide parar o cuando el diario aparece.
+    fn follow_without_journal(
+        &self,
+        vol: &LiveVolume,
+        cluster: u64,
+        journal: &Journal,
+        log: &Log,
+    ) -> io::Result<()> {
+        let letter = self.drive.letter;
+        log.line(&format!(
+            "{letter}: sin diario de cambios; se vigilan las carpetas"
+        ));
+        let stop = &self.signals.stop;
+        let mut watcher = Watcher::of_records(Path::new(self.root()))?;
+        self.scan(vol, log)?;
+        self.live.store(true, Ordering::Relaxed);
+        // Lo que Windows aún no hubiera escrito en la MFT al leerla.
+        let mut again = Some(Instant::now() + SETTLE);
+        while !stop.is_set() {
+            if again.is_some_and(|t| t <= Instant::now()) {
+                again = None;
+                self.scan(vol, log)?;
+            }
+            let limit = again.map_or(RECHECK, |t| t.saturating_duration_since(Instant::now()));
+            match watcher.records(stop, limit) {
+                Ok(Changes::Quiet) if again.is_none() && journal.info().is_ok() => break,
+                Ok(Changes::Quiet) => {}
+                Ok(Changes::Overflow) => {
+                    self.scan(vol, log)?;
+                    again = Some(Instant::now() + SETTLE);
+                }
+                Ok(Changes::Some(records)) => {
+                    let records: Vec<u32> = records.into_iter().collect();
+                    for batch in records.chunks(BATCH) {
+                        self.apply(vol, cluster, batch)?;
+                    }
+                    self.compact()?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => break,
+                Err(e) => return Err(e),
+            }
+            stop.wait(PAUSE);
+        }
+        self.live.store(false, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Relee los registros indicados y actualiza el índice.
@@ -369,11 +426,8 @@ impl Volume {
     fn run_walk(&self, log: &Log, removal: &mut Option<Subscription>) -> io::Result<()> {
         let root = PathBuf::from(self.root());
         // Vigilar antes de recorrer: así no se pierde ningún cambio.
-        let mut watcher = Watcher::new(&root)?;
-        if self.removable() {
-            // Sin aviso todo funciona igual, salvo que Windows no podrá expulsarla.
-            *removal = removal::subscribe(watcher.file(), &self.signals).ok();
-        }
+        let mut watcher = Watcher::of_folders(&root)?;
+        *removal = self.watch_removal(watcher.file(), log);
         let mut full = true;
         while !self.stopping() {
             if full {
@@ -389,10 +443,10 @@ impl Volume {
                 self.live.store(true, Ordering::Relaxed);
                 full = false;
             }
-            match watcher.next(&self.signals.stop, Duration::from_secs(3600)) {
+            match watcher.folders(&self.signals.stop, Duration::from_secs(3600)) {
                 Ok(Changes::Quiet) => {}
                 Ok(Changes::Overflow) => full = true,
-                Ok(Changes::Dirs(dirs)) => {
+                Ok(Changes::Some(dirs)) => {
                     let known = dirs.iter().all(|d| self.refresh(&root, d).unwrap_or(false));
                     full = !known || self.index().wasteful();
                 }
@@ -446,6 +500,7 @@ fn journal_error(e: journal::Error) -> io::Error {
 pub mod tests {
     use super::*;
     use buscador_core::index::{Meta, NONE, Segment, flags::DIR};
+    use buscador_win::drives::Kind;
 
     fn drive(has_acls: bool) -> Drive {
         let file_system = if has_acls { "NTFS" } else { "exFAT" }.into();

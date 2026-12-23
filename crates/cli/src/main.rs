@@ -19,7 +19,7 @@ buscador buscar   CONSULTA... [--indice ARCHIVO] [--max N]
 buscador consola  [--indice ARCHIVO]
 buscador vivo     [--max N]              busca a través del servicio
 buscador comprobar-permisos TEXTO... [--ajeno SID]
-buscador medir-servicio [--informe ARCHIVO]
+buscador medir-servicio [--carpeta RUTA] [--informe ARCHIVO]
 buscador verificar [--unidad C]
 buscador medir    [--unidad C | --carpeta RUTA | --sintetico N | --guardado] [--informe ARCHIVO] [--verificar]
 
@@ -154,7 +154,7 @@ fn main() {
         "medir" => measure::run(&a),
         "comprobar-permisos" => live::audit(&a.text, a.other.as_deref()),
         "vivo" => live::console(a.max.unwrap_or(15)),
-        "medir-servicio" => measure::to_report(&a, live::measure),
+        "medir-servicio" => measure::to_report(&a, |out| live::measure(a.folder.as_deref(), out)),
         _ => {
             println!("{HELP}");
             Ok(())

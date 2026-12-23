@@ -455,7 +455,7 @@ impl Parsed {
                         info.flags |= attribute_flags(attrs) & !flags::DIR;
                         // En las carpetas interesa quién puede abrirlas, no su tamaño.
                         if info.flags & flags::DIR != 0 {
-                            info.size = u32_at(b, 0x34).map(u64::from);
+                            info.size = Some(u64::from(security_id(b, owner)));
                         }
                     }
                 }
@@ -748,13 +748,26 @@ pub fn read_file(
     Ok(Some(state))
 }
 
+/// Identificador de los permisos de una carpeta según su información estándar.
+///
+/// Las que crea Windows al formatear guardan los permisos en el propio registro y
+/// no tienen identificador: se les da uno que ninguna otra puede compartir. Al
+/// cambiarles los permisos, NTFS les asigna uno normal.
+fn security_id(info: &[u8], number: u32) -> u32 {
+    const OWN: u32 = 1 << 31;
+    match u32_at(info, 0x34) {
+        Some(id) if id != 0 && id < OWN => id,
+        _ => OWN | number,
+    }
+}
+
 /// Secuencia e identificador de seguridad de un registro, si es una carpeta.
-pub fn directory_identity(rec: &[u8]) -> Option<(u16, u32)> {
+pub fn directory_identity(rec: &[u8], number: u32) -> Option<(u16, u32)> {
     if u16_at(rec, 0x16)? & 3 != 3 {
         return None;
     }
     let info = attributes(rec).find(|a| a.kind == STANDARD_INFORMATION)?;
-    Some((u16_at(rec, 0x10)?, u32_at(info.resident()?, 0x34)?))
+    Some((u16_at(rec, 0x10)?, security_id(info.resident()?, number)))
 }
 
 /// Registros adicionales que menciona la lista de atributos de un archivo.

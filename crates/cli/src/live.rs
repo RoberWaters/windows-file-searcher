@@ -3,7 +3,7 @@
 use crate::Res;
 use crate::measure::{Report, TYPED, percentiles};
 use buscador_core::index::flags::DIR;
-use buscador_core::protocol::{Item, Request, Response};
+use buscador_core::protocol::{Item, Request, Response, VolumeStatus};
 use buscador_core::text::wtf8_to_utf16;
 use buscador_win::client::Client;
 use buscador_win::pipe::{Connection, name_for};
@@ -13,7 +13,7 @@ use std::ffi::OsString;
 use std::fmt::Write;
 use std::io::{BufRead, Write as _};
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn connect() -> Res<Client> {
@@ -39,7 +39,7 @@ fn ask(c: &Client, text: &str, limit: u16) -> Res<(u32, u32, Vec<Item>)> {
     }
 }
 
-fn status(c: &Client) -> Res<Vec<buscador_core::protocol::VolumeStatus>> {
+fn status(c: &Client) -> Res<Vec<VolumeStatus>> {
     match c.ask(&Request::Status { id: 1 })? {
         Response::Status { volumes, .. } => Ok(volumes),
         Response::Results { .. } => Err("respuesta inesperada".into()),
@@ -143,7 +143,14 @@ fn until(c: &Client, text: &str, ok: impl Fn(&[Item]) -> bool) -> Res<Duration> 
     }
 }
 
-pub fn measure(out: &mut Report) -> Res<()> {
+/// Mide a través del servicio. Con `folder`, solo los cambios en esa carpeta.
+pub fn measure(folder: Option<&Path>, out: &mut Report) -> Res<()> {
+    // La unidad puede estar recién conectada y no figurar aún.
+    let ready = |volumes: &[VolumeStatus]| {
+        !volumes.is_empty()
+            && volumes.iter().all(|v| v.live)
+            && folder.is_none_or(|f| volumes.iter().any(|v| f.starts_with(&v.root)))
+    };
     let t = Instant::now();
     let c = loop {
         match connect() {
@@ -153,7 +160,7 @@ pub fn measure(out: &mut Report) -> Res<()> {
         }
     };
     let mut volumes = status(&c)?;
-    while volumes.is_empty() || volumes.iter().any(|v| !v.live) {
+    while !ready(&volumes) {
         if t.elapsed() > Duration::from_secs(120) {
             return Err(format!("no terminó de ponerse al día: {volumes:?}").into());
         }
@@ -164,8 +171,27 @@ pub fn measure(out: &mut Report) -> Res<()> {
     for v in &volumes {
         writeln!(out, "    {} {} entradas", v.root, v.entries)?;
     }
+    if folder.is_none() {
+        typing(&c, out)?;
+    }
+
+    writeln!(out, "CAMBIOS EN VIVO (hasta que la búsqueda los refleja)")?;
+    let tag = format!("bsq{:x}", std::process::id());
+    let dir = folder
+        .map_or_else(std::env::temp_dir, Into::into)
+        .join(&tag);
+    std::fs::create_dir(&dir)?;
+    let r = changes(&c, &tag, &dir, out);
+    let _ = std::fs::remove_dir_all(&dir);
+    r?;
+    until(&c, &tag, |i| i.is_empty())?;
+    writeln!(out, "    borrado de la carpeta con su contenido: correcto")?;
+    Ok(())
+}
+
+fn typing(c: &Client, out: &mut Report) -> Res<()> {
     let first = Instant::now();
-    ask(&c, "a", 100)?;
+    ask(c, "a", 100)?;
     writeln!(
         out,
         "Primera búsqueda (calcula permisos): {:.2?}",
@@ -181,7 +207,7 @@ pub fn measure(out: &mut Report) -> Res<()> {
         for text in TYPED {
             for (i, ch) in text.char_indices() {
                 let t = Instant::now();
-                let (_, micros, _) = ask(&c, &text[..i + ch.len_utf8()], 100)?;
+                let (_, micros, _) = ask(c, &text[..i + ch.len_utf8()], 100)?;
                 whole.push(t.elapsed());
                 inside.push(Duration::from_micros(micros.into()));
                 std::thread::sleep(Duration::from_millis(2));
@@ -190,20 +216,10 @@ pub fn measure(out: &mut Report) -> Res<()> {
     }
     writeln!(out, "    de extremo a extremo {}", percentiles(&mut whole))?;
     writeln!(out, "    dentro del servicio  {}", percentiles(&mut inside))?;
-
-    writeln!(out, "CAMBIOS EN VIVO (hasta que la búsqueda los refleja)")?;
-    let tag = format!("bsq{:x}", std::process::id());
-    let dir = std::env::temp_dir().join(&tag);
-    std::fs::create_dir(&dir)?;
-    let r = changes(&c, &tag, &dir, out);
-    let _ = std::fs::remove_dir_all(&dir);
-    r?;
-    until(&c, &tag, |i| i.is_empty())?;
-    writeln!(out, "    borrado de la carpeta con su contenido: correcto")?;
     Ok(())
 }
 
-fn changes(c: &Client, tag: &str, dir: &std::path::Path, out: &mut Report) -> Res<()> {
+fn changes(c: &Client, tag: &str, dir: &Path, out: &mut Report) -> Res<()> {
     let ends = |i: &Item, s: &str| String::from_utf8_lossy(&i.path).ends_with(s);
     let mut times: [Vec<Duration>; 5] = Default::default();
     for n in 0..15 {

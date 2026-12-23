@@ -149,7 +149,7 @@ pub fn directory_security(
         let rec = volume.record(u64::from(record))?;
         Ok(rec
             .as_deref()
-            .and_then(buscador_core::ntfs::directory_identity))
+            .and_then(|r| buscador_core::ntfs::directory_identity(r, record)))
     };
     let Some((seq, id)) = identity()? else {
         return Ok(None);
