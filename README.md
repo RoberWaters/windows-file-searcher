@@ -5,8 +5,8 @@ archivos de NTFS y busca en memoria. Sin telemetría ni conexiones de red.
 
 ## Estado
 
-Fases 1 y 2: índice, motor de búsqueda, línea de comandos y servicio con
-actualización en vivo. Todavía no hay interfaz.
+Fases 1 a 3: índice, motor de búsqueda, línea de comandos, servicio con
+actualización en vivo y ventana de búsqueda.
 
 ## Compilar
 
@@ -34,6 +34,40 @@ buscador medir --unidad C --verificar --informe datos\informe.txt
 
 El índice contiene los nombres de todos los archivos del volumen, también los de
 otros usuarios. Por defecto se guarda en `datos\`, que git ignora.
+
+## Ventana de búsqueda
+
+`buscador-ventana` queda junto al reloj y aparece con **Alt+Espacio**. Necesita el
+servicio en marcha para buscar; navegar por carpetas funciona sin él.
+
+| Tecla | Acción |
+|---|---|
+| Entrar | Abre el archivo, o entra en la carpeta |
+| Ctrl+Entrar | Muestra el elemento en el Explorador |
+| Tab | Completa el nombre; en una carpeta, entra |
+| Retroceso sin texto, Alt+← | Vuelve atrás |
+| Alt+↑ | Sube a la carpeta que contiene la actual |
+| Ctrl+C | Copia la ruta, o el texto seleccionado |
+| Esc | Borra el texto y después oculta la ventana |
+
+Una operación como `(1250+380)*1,16` muestra su resultado, y Entrar lo copia.
+
+Los ajustes son opcionales y van en `%LOCALAPPDATA%\Buscador\ajustes.txt`. Se leen
+al abrir el programa:
+
+```
+atajo = ctrl+mayús+f
+tema = oscuro
+idioma = es
+win_s = sí
+```
+
+Sin ellos, el tema y el idioma son los de Windows. `win_s` usa Win+S en lugar de la
+búsqueda de Windows mientras el programa está abierto, sin cambiar el sistema.
+
+La ventana se dibuja con Direct2D sobre la composición de Windows, sin webview. El
+fondo es translúcido en Windows 11 si los efectos de transparencia están activos, y
+liso en otro caso. Los lectores de pantalla todavía no pueden leer su contenido.
 
 ## Servicio
 
@@ -88,6 +122,7 @@ red y ReFS las indexará la interfaz con los permisos de cada usuario.
 | `crates/core/benches/algoritmos.rs` | Comparación de escaneo, trigramas y FST |
 | `crates/win` | Envoltorios seguros de Windows: diario, pipes, permisos |
 | `crates/service` | Servicio: seguimiento de unidades, servidor e instalación |
+| `crates/ui` | Ventana de búsqueda: estado, dibujo y tareas |
 | `crates/cli` | Línea de comandos, mediciones y verificación |
 
 `unsafe` solo aparece en `crates/win`, con cada bloque justificado. `core` lo
@@ -151,3 +186,22 @@ filtro coincide en todas.
 Al verificar desde una aplicación empaquetada (MSIX), Windows le muestra una
 vista combinada de `AppData`. El recorrido ve entonces rutas que en la MFT están
 en `AppData\Local\Packages\<app>\LocalCache`; no son archivos perdidos.
+
+## Resultados de la fase 3
+
+Mismo equipo, con 1,4 millones de entradas. Se escribe en la ventana real y se mide
+desde la tecla hasta entregar el dibujo a Windows; no incluye lo que tarda la
+pantalla en mostrarlo.
+
+| Medida | Resultado | Meta |
+|---|---|---|
+| Tecla hasta dibujar los resultados, p99 | 8,8 ms (máximo 14,5 en la primera búsqueda) | 10 ms |
+| Mostrar la ventana | 4,7 ms (máximo 6) | 50 ms |
+| CPU con la ventana oculta | 0-0,2 % de un núcleo | ≈ 0 % |
+| Memoria de la ventana | 73 MB | |
+
+Son 312 teclas. En cuatro series de 156 a 312 teclas, tres quedaron entre 8,8 y
+9,2 ms y una subió a 13. La suma de servicio y ventana ronda los 180 MB.
+
+Se repite con `buscador-ventana medir ARCHIVO`; `buscador-ventana capturas CARPETA`
+dibuja escenas de ejemplo sin mostrar nada en pantalla.

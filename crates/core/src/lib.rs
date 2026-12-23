@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod access;
+pub mod calc;
 pub mod index;
 pub mod ntfs;
 pub mod protocol;

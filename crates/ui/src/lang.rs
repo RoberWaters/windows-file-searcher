@@ -1,0 +1,145 @@
+//! Textos de la interfaz.
+
+use crate::files::Kind;
+use buscador_win::desktop::Local;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang {
+    Es,
+    En,
+}
+
+/// Declara cada texto en los dos idiomas.
+macro_rules! texts {
+    ($($name:ident: $es:literal, $en:literal;)*) => {
+        impl Lang {
+            $(pub fn $name(self) -> &'static str {
+                match self { Lang::Es => $es, Lang::En => $en }
+            })*
+        }
+    };
+}
+
+texts! {
+    search: "Buscar", "Search";
+    filter: "Buscar en esta carpeta", "Search this folder";
+    favorites: "Favoritos", "Favorites";
+    locations: "Ubicaciones", "Locations";
+    best: "Mejores resultados", "Top Hits";
+    calculator: "Calculadora", "Calculator";
+    home: "Inicio", "Home";
+    disk: "Disco", "Disk";
+    nothing: "No hay resultados", "No results";
+    empty: "Esta carpeta está vacía", "This folder is empty";
+    denied: "No se puede abrir esta carpeta", "This folder can’t be opened";
+    offline: "El servicio del Buscador no está en marcha", "The search service isn’t running";
+    indexing: "Preparando el índice…", "Building the index…";
+    open: "Abrir", "Open";
+    enter: "Entrar", "Go in";
+    copy_result: "Copiar resultado", "Copy result";
+    show_in_folder: "Mostrar en su carpeta", "Show in folder";
+    today: "Hoy", "Today";
+    yesterday: "Ayer", "Yesterday";
+    show: "Mostrar el Buscador", "Show Search";
+    quit: "Salir", "Quit";
+    hotkey_taken: "Otro programa usa el atajo", "Another program uses the shortcut";
+}
+
+const MONTHS: [[&str; 12]; 2] = [
+    [
+        "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+    ],
+    [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ],
+];
+
+impl Lang {
+    pub fn group(self, k: Kind) -> &'static str {
+        let (es, en) = match k {
+            Kind::App => ("Aplicaciones", "Applications"),
+            Kind::Folder | Kind::Drive => ("Carpetas", "Folders"),
+            Kind::Document => ("Documentos", "Documents"),
+            Kind::Image => ("Imágenes", "Images"),
+            Kind::Audio => ("Música", "Music"),
+            Kind::Video => ("Vídeos", "Movies"),
+            Kind::Code => ("Código", "Developer"),
+            Kind::Archive => ("Comprimidos", "Archives"),
+            Kind::Other => ("Otros", "Other"),
+        };
+        match self {
+            Lang::Es => es,
+            Lang::En => en,
+        }
+    }
+
+    pub fn date(self, t: Local, today: Local, yesterday: Local) -> String {
+        let day = |a: Local, b: Local| (a.year, a.month, a.day) == (b.year, b.month, b.day);
+        if day(t, today) {
+            return format!("{} {:02}:{:02}", self.today(), t.hour, t.minute);
+        }
+        if day(t, yesterday) {
+            return format!("{} {:02}:{:02}", self.yesterday(), t.hour, t.minute);
+        }
+        let month = MONTHS[self as usize]
+            .get((t.month as usize).wrapping_sub(1))
+            .unwrap_or(&"");
+        match self {
+            Lang::Es => format!("{} {month} {}", t.day, t.year),
+            Lang::En => format!("{month} {}, {}", t.day, t.year),
+        }
+    }
+
+    pub fn total(self, n: u32) -> String {
+        let digits = n.to_string();
+        let mut out = String::new();
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                out.push(if self == Lang::Es { '.' } else { ',' });
+            }
+            out.push(c);
+        }
+        match (self, n) {
+            (Lang::Es, 1) => "1 resultado".into(),
+            (Lang::Es, _) => format!("{out} resultados"),
+            (Lang::En, 1) => "1 result".into(),
+            (Lang::En, _) => format!("{out} results"),
+        }
+    }
+
+    pub fn size(self, bytes: u64) -> String {
+        const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+        let (mut v, mut u) = (bytes as f64, 0);
+        while v >= 999.5 && u + 1 < UNITS.len() {
+            v /= 1024.0;
+            u += 1;
+        }
+        let s = if u == 0 || v >= 9.95 {
+            format!("{v:.0}")
+        } else {
+            format!("{v:.1}")
+        };
+        let s = if self == Lang::Es {
+            s.replace('.', ",")
+        } else {
+            s
+        };
+        format!("{s} {}", UNITS[u])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn da_formato_a_cifras() {
+        assert_eq!(Lang::Es.total(1_422_601), "1.422.601 resultados");
+        assert_eq!(Lang::En.total(1), "1 result");
+        assert_eq!(Lang::En.total(100), "100 results");
+        assert_eq!(Lang::Es.size(0), "0 B");
+        assert_eq!(Lang::Es.size(1_536), "1,5 KB");
+        assert_eq!(Lang::En.size(1023), "1.0 KB");
+        assert_eq!(Lang::En.size(u64::MAX), "16777216 TB");
+    }
+}

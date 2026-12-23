@@ -40,6 +40,12 @@ impl Client {
         Response::decode(&body).map_err(|_| io::ErrorKind::InvalidData.into())
     }
 
+    /// Espera la siguiente respuesta sin límite de tiempo.
+    pub fn listen(&self) -> io::Result<Response> {
+        let body = self.pipe.read_frame(MAX_RESPONSE, &self.never, None)?;
+        Response::decode(&body).map_err(|_| io::ErrorKind::InvalidData.into())
+    }
+
     pub fn ask(&self, r: &Request) -> io::Result<Response> {
         self.send(r)?;
         self.receive()

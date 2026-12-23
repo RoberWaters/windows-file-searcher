@@ -83,11 +83,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "buscador-ui"
+version = "0.1.0"
+dependencies = [
+ "buscador-core",
+ "buscador-win",
+ "windows-canvas",
+ "windows-core 0.101.0",
+ "windows-text",
+ "windows-window",
+]
+
+[[package]]
 name = "buscador-win"
 version = "0.1.0"
 dependencies = [
  "buscador-core",
  "windows 0.101.0",
+ "windows-numerics 0.101.0",
 ]
 
 [[package]]
@@ -826,6 +839,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-canvas"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c54d9ce4c0f760ed6895cb1d1b3bb68759302bed57385a802a9ace8d869be0fd"
+dependencies = [
+ "windows-core 0.101.0",
+ "windows-numerics 0.101.0",
+ "windows-text",
+]
+
+[[package]]
 name = "windows-collections"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1033,6 +1057,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-text"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "051e974f103f1be4e3d6dedbb616e594d7729125ecb34034e6cd69023c72e7a0"
+dependencies = [
+ "windows-core 0.101.0",
+ "windows-numerics 0.101.0",
+]
+
+[[package]]
 name = "windows-threading"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1055,6 +1089,15 @@ name = "windows-time"
 version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "186ef23b1710095987bf5281bd19e3669934d4353946f24cbdcfd0ed4f2deff6"
+dependencies = [
+ "windows-core 0.101.0",
+]
+
+[[package]]
+name = "windows-window"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63801e9bea16603bf855cac3ec3c9e3574dda12eabb442a99d7c771b5fbf5a8f"
 dependencies = [
  "windows-core 0.101.0",
 ]

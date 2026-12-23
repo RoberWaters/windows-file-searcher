@@ -3,6 +3,7 @@
 #![cfg(windows)]
 
 pub mod client;
+pub mod desktop;
 pub mod drives;
 pub mod event;
 pub mod journal;
@@ -11,6 +12,8 @@ pub mod process;
 pub mod removal;
 pub mod security;
 pub mod setup;
+pub mod shell;
+pub mod stage;
 pub mod volume;
 pub mod watch;
 

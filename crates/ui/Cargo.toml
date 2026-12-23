@@ -1,0 +1,24 @@
+[package]
+name = "buscador-ui"
+description = "Ventana de búsqueda"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "buscador-ventana"
+path = "src/main.rs"
+
+[dependencies]
+buscador-core = { path = "../core" }
+
+[target.'cfg(windows)'.dependencies]
+buscador-win = { path = "../win" }
+windows-canvas = "0.101"
+windows-core = "0.101"
+windows-text = "0.101"
+windows-window = "0.101"
