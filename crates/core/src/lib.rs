@@ -4,13 +4,15 @@
 //! análisis de los registros NTFS trabaja sobre porciones comprobadas.
 #![forbid(unsafe_code)]
 
+pub mod access;
 pub mod index;
 pub mod ntfs;
+pub mod protocol;
 pub mod search;
 pub mod storage;
 pub mod synthetic;
 pub mod text;
 pub mod walk;
 
-pub use index::{Index, Meta, Segment};
+pub use index::{FileState, Index, Meta, Segment};
 pub use search::{Cancel, Hit, Query, Results, search};

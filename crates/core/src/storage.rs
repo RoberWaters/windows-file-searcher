@@ -11,7 +11,16 @@ use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 
 const MAGIC: &[u8; 8] = b"BUSCIDX\0";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+
+/// Punto del diario de cambios (USN Journal) hasta el que llega un índice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Checkpoint {
+    /// Número de serie del volumen. Cambia al formatear.
+    pub serial: u64,
+    pub journal: u64,
+    pub next_usn: i64,
+}
 
 fn corrupt(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("índice dañado: {what}"))
@@ -29,7 +38,7 @@ impl<W: Write> Out<W> {
     }
 }
 
-pub fn save(ix: &Index, path: &Path) -> io::Result<()> {
+pub fn save(ix: &Index, at: Checkpoint, path: &Path) -> io::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
@@ -57,6 +66,9 @@ pub fn save(ix: &Index, path: &Path) -> io::Result<()> {
     let mut head = Vec::with_capacity(128);
     head.extend_from_slice(MAGIC);
     head.extend_from_slice(&VERSION.to_le_bytes());
+    head.extend_from_slice(&at.serial.to_le_bytes());
+    head.extend_from_slice(&at.journal.to_le_bytes());
+    head.extend_from_slice(&at.next_usn.to_le_bytes());
     for c in columns {
         head.extend_from_slice(&(c.len() as u64).to_le_bytes());
     }
@@ -97,7 +109,7 @@ impl<R: Read> In<R> {
     }
 }
 
-pub fn load(path: &Path) -> io::Result<Index> {
+pub fn load(path: &Path) -> io::Result<(Index, Checkpoint)> {
     let f = File::open(path)?;
     let left = f.metadata()?.len();
     let mut i = In {
@@ -113,13 +125,21 @@ pub fn load(path: &Path) -> io::Result<Index> {
     if head[8..] != VERSION.to_le_bytes() {
         return Err(corrupt("versión distinta"));
     }
-    let mut lens = [0u64; 13];
-    for l in &mut lens {
+    let mut word = || -> io::Result<u64> {
         let mut b = [0u8; 8];
         i.fill(&mut b)?;
-        *l = u64::from_le_bytes(b);
+        Ok(u64::from_le_bytes(b))
+    };
+    let at = Checkpoint {
+        serial: word()?,
+        journal: word()?,
+        next_usn: word()? as i64,
+    };
+    let mut lens = [0u64; 13];
+    for l in &mut lens {
+        *l = word()?;
     }
-    let ix = Index {
+    let mut ix = Index {
         root: String::from_utf8(i.column(lens[0])?).map_err(|_| corrupt("raíz"))?,
         off: i.column(lens[1])?,
         pool: i.column(lens[2])?,
@@ -133,6 +153,7 @@ pub fn load(path: &Path) -> io::Result<Index> {
         mtime: i.column(lens[10])?,
         flags: i.column(lens[11])?,
         mask: i.column(lens[12])?,
+        ..Index::default()
     };
     let crc = i.crc.finalize();
     let mut b = [0u8; 4];
@@ -141,7 +162,8 @@ pub fn load(path: &Path) -> io::Result<Index> {
         return Err(corrupt("suma de comprobación"));
     }
     check(&ix)?;
-    Ok(ix)
+    ix.rebuild_lookup();
+    Ok((ix, at))
 }
 
 /// Garantiza que ninguna consulta posterior indexe fuera de rango.
@@ -164,7 +186,8 @@ fn check(ix: &Index) -> io::Result<()> {
         && ordered(&ix.off, ix.pool.len())
         && ix.alt_off.len() == ix.alt_ids.len() + 1
         && ordered(&ix.alt_off, ix.alt.len())
-        && ix.parent.iter().all(|p| *p == NONE || (*p as usize) < n);
+        // El mapa de registros se dimensiona con el mayor de ellos.
+        && ix.record.iter().all(|r| *r == NONE || *r < 1 << 28);
     if ok {
         Ok(())
     } else {
@@ -181,8 +204,13 @@ mod tests {
         let ix = crate::synthetic::generate(5_000, 1);
         let dir = std::env::temp_dir().join(format!("buscador-test-{}", std::process::id()));
         let path = dir.join("i.bin");
-        save(&ix, &path).unwrap();
-        assert_eq!(load(&path).unwrap(), ix);
+        let at = Checkpoint {
+            serial: 1,
+            journal: 2,
+            next_usn: 3,
+        };
+        save(&ix, at, &path).unwrap();
+        assert_eq!(load(&path).unwrap(), (ix, at));
 
         let good = std::fs::read(&path).unwrap();
         // Un byte alterado en cualquier zona, o un archivo truncado, se rechaza.

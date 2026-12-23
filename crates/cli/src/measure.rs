@@ -1,7 +1,8 @@
 //! Mediciones de los objetivos de la fase 1.
 
-use crate::{Args, Res, memory::process_memory, scan_drive, verify};
+use crate::{Args, Res, scan_drive, verify};
 use buscador_core::{Cancel, Index, Query, search, storage, synthetic, walk};
+use buscador_win::process::memory as process_memory;
 use std::fmt::Write;
 use std::fs::File;
 use std::io::Write as _;
@@ -9,7 +10,7 @@ use std::time::{Duration, Instant};
 
 /// Textos que se teclean letra a letra: comunes, raros, con errores y sin
 /// resultados. Se repiten para tener muestras suficientes del percentil 99.
-const TYPED: &[&str] = &[
+pub const TYPED: &[&str] = &[
     "presupuesto 2024",
     "camión",
     "visual studio",
@@ -47,7 +48,7 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1e3
 }
 
-fn percentiles(v: &mut [Duration]) -> String {
+pub fn percentiles(v: &mut [Duration]) -> String {
     v.sort_unstable();
     let at = |p: f64| ms(v[((v.len() as f64 * p) as usize).min(v.len() - 1)]);
     format!(
@@ -70,7 +71,14 @@ fn typing(ix: &Index, out: &mut Report) -> Res<()> {
             let ends = text.char_indices().map(|(i, c)| i + c.len_utf8());
             for (n, end) in ends.enumerate() {
                 let t = Instant::now();
-                let r = search(ix, &Query::new(&text[..end]), 100, &cancel, cancel.begin());
+                let r = search(
+                    ix,
+                    &Query::new(&text[..end]),
+                    100,
+                    &cancel,
+                    cancel.begin(),
+                    &|_| true,
+                );
                 let d = t.elapsed();
                 std::hint::black_box(&r);
                 groups[0].push(d);
@@ -163,11 +171,11 @@ fn measure(a: &Args, out: &mut Report) -> Res<()> {
     if !a.saved {
         let ix = build(a, out)?;
         let t = Instant::now();
-        storage::save(&ix, path)?;
+        storage::save(&ix, storage::Checkpoint::default(), path)?;
         writeln!(out, "DISCO: guardar {:.0} ms", ms(t.elapsed()))?;
     }
     let t = Instant::now();
-    let ix = storage::load(path)?;
+    let (ix, _) = storage::load(path)?;
     writeln!(out, "DISCO: cargar {:.0} ms", ms(t.elapsed()))?;
     describe(&ix, out)?;
     if let Some((private, set)) = process_memory() {
@@ -201,7 +209,7 @@ fn measure(a: &Args, out: &mut Report) -> Res<()> {
 
 /// Muestra cada línea y la guarda al momento: si se cierra la ventana a mitad,
 /// queda lo medido hasta entonces.
-struct Report(Option<File>);
+pub struct Report(Option<File>);
 
 impl Write for Report {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
@@ -214,6 +222,10 @@ impl Write for Report {
 }
 
 pub fn run(a: &Args) -> Res<()> {
+    to_report(a, |out| measure(a, out))
+}
+
+pub fn to_report(a: &Args, work: impl FnOnce(&mut Report) -> Res<()>) -> Res<()> {
     let file = match &a.report {
         Some(p) => {
             if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -225,7 +237,7 @@ pub fn run(a: &Args) -> Res<()> {
     };
     println!("Midiendo: puede tardar unos minutos. No cierres esta ventana.\n");
     let mut out = Report(file);
-    let result = measure(a, &mut out);
+    let result = work(&mut out);
     match &result {
         Ok(()) => writeln!(out, "FIN")?,
         Err(e) => writeln!(out, "ERROR: {e}")?,

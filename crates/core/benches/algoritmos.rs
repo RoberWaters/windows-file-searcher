@@ -249,7 +249,7 @@ fn bench(c: &mut Criterion) {
         .measurement_time(Duration::from_secs(2));
     for q in QUERIES {
         g.bench_function(BenchmarkId::new("motor", q), |b| {
-            b.iter(|| search(&ix, &Query::new(q), 100, &cancel, cancel.begin()))
+            b.iter(|| search(&ix, &Query::new(q), 100, &cancel, cancel.begin(), &|_| true))
         });
         g.bench_function(BenchmarkId::new("escaneo", q), |b| {
             b.iter(|| scan_count(&blocks, black_box(q.as_bytes())))

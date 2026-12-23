@@ -1,0 +1,19 @@
+[package]
+name = "buscador-service"
+description = "Servicio que indexa los discos y responde a las búsquedas"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "buscador-servicio"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+buscador-core = { path = "../core" }
+buscador-win = { path = "../win" }
+windows-service = "0.8.1"

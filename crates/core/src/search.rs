@@ -186,13 +186,15 @@ impl<'a> Top<'a> {
     }
 }
 
-/// Busca en el índice. Devuelve `None` si la consulta se canceló.
+/// Busca en el índice entre las entradas que `visible` acepta; las demás no
+/// cuentan ni en el total. Devuelve `None` si la consulta se canceló.
 pub fn search(
     ix: &Index,
     q: &Query,
     limit: usize,
     cancel: &Cancel,
     ticket: u64,
+    visible: &(impl Fn(u32) -> bool + Sync),
 ) -> Option<Results> {
     if q.is_empty() || limit == 0 {
         return Some(Results::default());
@@ -212,7 +214,7 @@ pub fn search(
             })
             .try_reduce(|| Top::new(limit, &floor), |a, b| Some(a.merge(b)))
     };
-    let direct = Direct::new(ix, q);
+    let direct = Direct::new(ix, q, visible);
     let mut top = run(&|a, b, t| direct.block(a, b, t))?;
     if top.total < ENOUGH && q.full.len() >= MIN_FUZZY {
         let fuzzy = run(&|a, b, t| fuzzy_block(ix, q, &direct, a, b, t))?;
@@ -221,18 +223,20 @@ pub fn search(
     Some(top.finish())
 }
 
-struct Direct<'a> {
+struct Direct<'a, V> {
     ix: &'a Index,
+    visible: &'a V,
     q: &'a Query,
     finders: Vec<Finder<'a>>,
     full: Finder<'a>,
 }
 
-impl<'a> Direct<'a> {
-    fn new(ix: &'a Index, q: &'a Query) -> Self {
+impl<'a, V: Fn(u32) -> bool + Sync> Direct<'a, V> {
+    fn new(ix: &'a Index, q: &'a Query, visible: &'a V) -> Self {
         let finders = q.terms.iter().map(|t| Finder::new(t.as_slice())).collect();
         Direct {
             ix,
+            visible,
             q,
             finders,
             full: Finder::new(q.full.as_slice()),
@@ -255,7 +259,7 @@ impl<'a> Direct<'a> {
             let at = (base + pos + p) as u32;
             id = entry_at(&ix.off, id, b, at);
             let next = ix.off[id as usize + 1] as usize;
-            if !ix.is_deleted(id) {
+            if self.shown(id) {
                 let inside = at as usize - ix.off[id as usize] as usize;
                 // Con varias palabras, la frase completa podría puntuar más.
                 if single && inside > 0 && top.hopeless(ix, id, Class::WordStart) {
@@ -273,13 +277,17 @@ impl<'a> Direct<'a> {
         self.initials_block(a, b, top);
     }
 
+    fn shown(&self, id: u32) -> bool {
+        !self.ix.is_deleted(id) && (self.visible)(id)
+    }
+
     /// Una sola letra: la máscara de caracteres ya dice qué nombres la tienen.
     fn letter_block(&self, c: u8, a: u32, b: u32, top: &mut Top) {
         let ix = self.ix;
         let bit = text::char_mask(&[c]);
         for id in a..b {
             let i = id as usize;
-            if ix.mask[i] & bit == 0 || ix.is_deleted(id) {
+            if ix.mask[i] & bit == 0 || !self.shown(id) {
                 continue;
             }
             let first = ix.pool[ix.off[i] as usize] == c;
@@ -362,8 +370,8 @@ impl<'a> Direct<'a> {
         for id in a..b {
             // Casi todas las entradas se descartan con la primera letra.
             if ix.pool[ix.off[id as usize] as usize] == term[0]
-                && !ix.is_deleted(id)
                 && self.matches_initials(id, term)
+                && self.shown(id)
             {
                 top.add(Hit {
                     score: score(ix, id, Class::Initials, 0),
@@ -441,7 +449,14 @@ thread_local! {
         RefCell::new((Matcher::new(Config::DEFAULT), Vec::new(), Vec::new()));
 }
 
-fn fuzzy_block(ix: &Index, q: &Query, direct: &Direct, a: u32, b: u32, top: &mut Top) {
+fn fuzzy_block(
+    ix: &Index,
+    q: &Query,
+    direct: &Direct<impl Fn(u32) -> bool + Sync>,
+    a: u32,
+    b: u32,
+    top: &mut Top,
+) {
     let want = text::char_mask(&q.full) & !text::char_mask(b" ");
     let terms: Vec<Vec<char>> = q
         .terms
@@ -451,7 +466,7 @@ fn fuzzy_block(ix: &Index, q: &Query, direct: &Direct, a: u32, b: u32, top: &mut
     let letters: usize = terms.iter().map(Vec::len).sum();
     MATCHER.with_borrow_mut(|(matcher, chars, name)| {
         for id in a..b {
-            if ix.mask[id as usize] & want != want || ix.is_deleted(id) {
+            if ix.mask[id as usize] & want != want || !direct.shown(id) {
                 continue;
             }
             let folded = ix.folded(id);
@@ -519,7 +534,7 @@ mod tests {
     fn names(ix: &Index, q: &str) -> Vec<String> {
         let c = Cancel::default();
         let t = c.begin();
-        let r = search(ix, &Query::new(q), 50, &c, t).unwrap();
+        let r = search(ix, &Query::new(q), 50, &c, t, &|_| true).unwrap();
         r.hits.iter().map(|h| ix.name(h.id.0)).collect()
     }
 
@@ -581,7 +596,35 @@ mod tests {
         let c = Cancel::default();
         let old = c.begin();
         c.begin();
-        assert!(search(&ix, &Query::new("a"), 5, &c, old).is_none());
+        assert!(search(&ix, &Query::new("a"), 5, &c, old, &|_| true).is_none());
+    }
+
+    /// Lo que un usuario no puede ver no aparece ni se delata en el recuento.
+    #[test]
+    fn respeta_la_visibilidad() {
+        let ix = index(&[
+            "",
+            "informe mio.txt",
+            "informe ajeno.txt",
+            "i_a_b.txt",
+            "xi",
+        ]);
+        let c = Cancel::default();
+        for q in [
+            "i",
+            "in",
+            "informe",
+            "informe ajeno",
+            "infome",
+            "iab",
+            "ajeno",
+        ] {
+            let r = search(&ix, &Query::new(q), 9, &c, c.begin(), &|id| id != 2).unwrap();
+            assert!(r.hits.iter().all(|h| h.id.0 != 2), "{q}");
+            assert_eq!(r.total, r.hits.len(), "{q}");
+        }
+        let r = search(&ix, &Query::new("ajeno"), 9, &c, c.begin(), &|_| false).unwrap();
+        assert_eq!((r.total, r.hits.len()), (0, 0));
     }
 
     #[test]
@@ -598,9 +641,9 @@ mod tests {
         let c = Cancel::default();
         for q in ["a", "e", "7", "in", "re", "dll", "s"] {
             let query = Query::new(q);
-            let few = search(&ix, &query, 25, &c, c.begin()).unwrap();
+            let few = search(&ix, &query, 25, &c, c.begin(), &|_| true).unwrap();
             // Con un límite inalcanzable no se descarta nada.
-            let all = search(&ix, &query, ix.len(), &c, c.begin()).unwrap();
+            let all = search(&ix, &query, ix.len(), &c, c.begin(), &|_| true).unwrap();
             assert_eq!(few.total, all.total, "{q}");
             assert_eq!(few.hits, all.hits[..25], "{q}");
         }
@@ -630,7 +673,7 @@ mod tests {
                         .all(|t| n.contains(std::str::from_utf8(t).unwrap()))
                 })
                 .count();
-            let direct = Direct::new(&ix, &query);
+            let direct = Direct::new(&ix, &query, &|_| true);
             let floor = AtomicU32::new(0);
             let mut top = Top::new(10, &floor);
             for a in (0..ix.len() as u32).step_by(BLOCK as usize) {

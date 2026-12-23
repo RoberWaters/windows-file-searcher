@@ -1,7 +1,8 @@
-//! Herramienta de la fase 1: indexa, busca, verifica y mide.
+//! Herramienta de línea de comandos: indexa, busca, verifica y mide.
+#![cfg(windows)]
 
+mod live;
 mod measure;
-mod memory;
 mod verify;
 
 use buscador_core::{Cancel, Index, Query, ntfs, search, storage, walk};
@@ -16,6 +17,8 @@ const HELP: &str = "\
 buscador indexar  [--unidad C | --carpeta RUTA] [--indice ARCHIVO]
 buscador buscar   CONSULTA... [--indice ARCHIVO] [--max N]
 buscador consola  [--indice ARCHIVO]
+buscador vivo     [--max N]              busca a través del servicio
+buscador medir-servicio [--informe ARCHIVO]
 buscador verificar [--unidad C]
 buscador medir    [--unidad C | --carpeta RUTA | --sintetico N | --guardado] [--informe ARCHIVO] [--verificar]
 
@@ -96,7 +99,7 @@ fn index(a: &Args) -> Res<()> {
         scan_drive(a.drive.unwrap_or('C'))?.0
     };
     println!("{} entradas en {:.2?}", ix.live(), t.elapsed());
-    storage::save(&ix, a.index_path())?;
+    storage::save(&ix, storage::Checkpoint::default(), a.index_path())?;
     println!("Guardado en {}", a.index_path().display());
     Ok(())
 }
@@ -104,7 +107,7 @@ fn index(a: &Args) -> Res<()> {
 fn show(ix: &Index, text: &str, max: usize) {
     let c = Cancel::default();
     let t = Instant::now();
-    let r = search(ix, &Query::new(text), max, &c, c.begin()).unwrap_or_default();
+    let r = search(ix, &Query::new(text), max, &c, c.begin(), &|_| true).unwrap_or_default();
     let dt = t.elapsed();
     for h in &r.hits {
         println!(
@@ -121,14 +124,14 @@ fn main() {
         "indexar" => index(&a),
         "buscar" => {
             show(
-                &storage::load(a.index_path())?,
+                &storage::load(a.index_path())?.0,
                 &a.text.join(" "),
                 a.max.unwrap_or(20),
             );
             Ok(())
         }
         "consola" => {
-            let ix = storage::load(a.index_path())?;
+            let (ix, _) = storage::load(a.index_path())?;
             println!("{} entradas. Una línea vacía termina.", ix.live());
             loop {
                 print!("> ");
@@ -146,6 +149,8 @@ fn main() {
             Ok(())
         }
         "medir" => measure::run(&a),
+        "vivo" => live::console(a.max.unwrap_or(15)),
+        "medir-servicio" => measure::to_report(&a, live::measure),
         _ => {
             println!("{HELP}");
             Ok(())

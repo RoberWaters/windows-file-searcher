@@ -5,8 +5,8 @@ archivos de NTFS y busca en memoria. Sin telemetría ni conexiones de red.
 
 ## Estado
 
-Fase 1: índice, motor de búsqueda y línea de comandos. Todavía no hay servicio,
-actualización en vivo ni interfaz.
+Fases 1 y 2: índice, motor de búsqueda, línea de comandos y servicio con
+actualización en vivo. Todavía no hay interfaz.
 
 ## Compilar
 
@@ -35,6 +35,44 @@ buscador medir --unidad C --verificar --informe datos\informe.txt
 El índice contiene los nombres de todos los archivos del volumen, también los de
 otros usuarios. Por defecto se guarda en `datos\`, que git ignora.
 
+## Servicio
+
+Mantiene el índice al día y responde a las búsquedas sin que quien busca necesite
+permisos de administrador. Puede probarse en primer plano, sin instalar nada,
+desde una consola de administrador:
+
+```powershell
+buscador-servicio consola
+```
+
+Y, desde otra consola normal:
+
+```powershell
+buscador vivo
+```
+
+`buscador-servicio instalar --usuario SID` lo instala y `desinstalar` lo elimina
+todo: el servicio y `Archivos de programa\Buscador`. El SID propio se obtiene con
+`whoami /user`.
+
+**Unidades.** NTFS se sigue con el diario de cambios (USN Journal). exFAT y FAT32
+se vigilan con `ReadDirectoryChangesW`. Si el diario se desborda o se recrea, se
+vuelve a indexar mientras el índice anterior sigue respondiendo. Las unidades de
+red y ReFS las indexará la interfaz con los permisos de cada usuario.
+
+**Seguridad.**
+
+- Cada usuario autorizado tiene su propio pipe. Solo él y el sistema pueden
+  abrirlo, y nunca desde la red.
+- El cliente comprueba que el pipe lo creó el servicio antes de usarlo.
+- Solo se muestran archivos cuyas carpetas podría listar ese usuario, desde la
+  raíz. El número total de coincidencias también lo respeta. Si no se pueden leer
+  los permisos de una carpeta, su contenido no se muestra.
+- exFAT y FAT32 no guardan permisos: su contenido lo ven todos los autorizados.
+- El registro de actividad no incluye nombres de archivo ni búsquedas.
+- El servicio instalado conserva solo dos privilegios: `SeBackupPrivilege` y
+  `SeChangeNotifyPrivilege`.
+
 ## Estructura
 
 | Ruta | Contenido |
@@ -44,10 +82,21 @@ otros usuarios. Por defecto se guarda en `datos\`, que git ignora.
 | `crates/core/src/index.rs` | Índice en columnas contiguas |
 | `crates/core/src/search.rs` | Búsqueda, clasificación y cancelación |
 | `crates/core/src/storage.rs` | Copia del índice en disco |
+| `crates/core/src/access.rs` | Qué entradas puede ver cada usuario |
+| `crates/core/src/protocol.rs` | Mensajes entre el servicio y sus clientes |
 | `crates/core/benches/algoritmos.rs` | Comparación de escaneo, trigramas y FST |
+| `crates/win` | Envoltorios seguros de Windows: diario, pipes, permisos |
+| `crates/service` | Servicio: seguimiento de unidades, servidor e instalación |
 | `crates/cli` | Línea de comandos, mediciones y verificación |
 
-`core` prohíbe `unsafe`. En la CLI solo aparece en `memory.rs`.
+`unsafe` solo aparece en `crates/win`, con cada bloque justificado. `core` lo
+prohíbe.
+
+Las pruebas que leen el volumen real necesitan una consola de administrador:
+
+```powershell
+cargo test --release -p buscador-win -p buscador-service -- --ignored --nocapture
+```
 
 ## Resultados de la fase 1
 
@@ -65,6 +114,28 @@ entradas (MFT de 1,56 GB).
 Se eligió el escaneo paralelo: iguala a los trigramas en consultas comunes, no
 gasta memoria adicional y sirve para una o dos letras. El FST tarda unos 500 ms
 en buscar una subcadena.
+
+## Resultados de la fase 2
+
+Mismo equipo, servicio en primer plano y cliente sin permisos de administrador.
+
+| Medida | Resultado | Meta |
+|---|---|---|
+| Búsqueda por tecla de extremo a extremo, p99 | 7,3 ms; 17,5 ms en modo de ahorro | 10 ms |
+| Un cambio aparece en la búsqueda | 0,26 s (máximo 0,28) | |
+| Ráfaga de 5000 archivos nuevos | completa 0,1 s después | |
+| Indexar desde cero | 3,2 s | 15 s |
+| Arrancar con el índice guardado | 0,2-0,6 s | |
+| CPU en reposo | 0,2 % de un núcleo | ≈ 0 % |
+| Memoria del proceso | 110 MB | 200 MB |
+
+Windows puede pasar a los núcleos lentos un programa que no está en primer plano.
+El servicio pide ahora velocidad normal para evitarlo; falta repetir la medición
+con ese cambio.
+
+Tras miles de cambios, una parada y un arranque, de 1,4 millones de entradas solo
+4 no coincidían con el estado del disco: archivos que se sustituyeron después de
+detener el seguimiento.
 
 Al verificar desde una aplicación empaquetada (MSIX), Windows le muestra una
 vista combinada de `AppData`. El recorrido ve entonces rutas que en la MFT están

@@ -129,7 +129,7 @@ pub fn generate(n: usize, seed: u64) -> Index {
         if id == 0 {
             let root = Meta {
                 parent: NONE,
-                record: 5,
+                record: 0,
                 size: 0,
                 mtime: 0,
                 flags: flags::DIR,
@@ -160,8 +160,12 @@ pub fn generate(n: usize, seed: u64) -> Index {
             name.as_bytes(),
             Meta {
                 parent,
-                record: id + 24,
-                size: r.step() >> (30 + r.below(34)),
+                record: id,
+                size: if is_dir {
+                    0
+                } else {
+                    r.step() >> (30 + r.below(34))
+                },
                 mtime: 1_500_000_000 + r.below(280_000_000) as u32,
                 flags: if is_dir { flags::DIR } else { 0 },
             },
@@ -192,7 +196,7 @@ pub fn enlarge(ix: &Index, n: usize) -> Index {
                         .parent(id)
                         .filter(|p| *p < count)
                         .map_or(NONE, |p| p + done as u32),
-                    record: ix.record(id),
+                    record: id + done as u32,
                     size: ix.size(id),
                     mtime: ix.mtime(id),
                     flags: ix.flags(id),
