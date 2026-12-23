@@ -121,21 +121,20 @@ Mismo equipo, servicio en primer plano y cliente sin permisos de administrador.
 
 | Medida | Resultado | Meta |
 |---|---|---|
-| Búsqueda por tecla de extremo a extremo, p99 | 7,3 ms; 17,5 ms en modo de ahorro | 10 ms |
+| Búsqueda por tecla de extremo a extremo, p99 | 7,2 ms (máximo 10,9) | 10 ms |
 | Un cambio aparece en la búsqueda | 0,26 s (máximo 0,28) | |
-| Ráfaga de 5000 archivos nuevos | completa 0,1 s después | |
+| Ráfaga de 5000 archivos nuevos | completa 0,01-0,1 s después | |
 | Indexar desde cero | 3,2 s | 15 s |
 | Arrancar con el índice guardado | 0,2-0,6 s | |
-| CPU en reposo | 0,2 % de un núcleo | ≈ 0 % |
+| CPU en reposo | 0,2-1,6 % de un núcleo | ≈ 0 % |
 | Memoria del proceso | 110 MB | 200 MB |
 
 Windows puede pasar a los núcleos lentos un programa que no está en primer plano.
-El servicio pide ahora velocidad normal para evitarlo; falta repetir la medición
-con ese cambio.
+El servicio pide velocidad normal para evitarlo: sin ello, el p99 subía a 17,5 ms.
 
 Tras miles de cambios, una parada y un arranque, de 1,4 millones de entradas solo
-4 no coincidían con el estado del disco: archivos que se sustituyeron después de
-detener el seguimiento.
+entre 4 y 6 no coincidían con el estado del disco, en archivos que otros programas
+sustituyen continuamente y mientras el seguimiento ya estaba detenido.
 
 Al verificar desde una aplicación empaquetada (MSIX), Windows le muestra una
 vista combinada de `AppData`. El recorrido ve entonces rutas que en la MFT están
