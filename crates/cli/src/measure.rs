@@ -2,6 +2,7 @@
 
 use crate::{Args, Res, scan_drive, verify};
 use buscador_core::{Cancel, Index, Query, search, storage, synthetic, walk};
+use buscador_win::calendar::calendar;
 use buscador_win::process::memory as process_memory;
 use std::fmt::Write;
 use std::fs::File;
@@ -41,6 +42,18 @@ pub const TYPED: &[&str] = &[
     "s",
     "lib",
     ".dll",
+];
+/// Consultas con filtros, que se miden completas.
+const FILTERED: &[&str] = &[
+    "ext:pdf",
+    "tipo:imagen",
+    "tamaño:>100mb",
+    "fecha:semana",
+    "carpeta:windows",
+    "regex:^img_\\d+",
+    "carpeta:downloads tipo:documento fecha:2024",
+    "informe ext:pdf",
+    "a ext:dll carpeta:system32",
 ];
 const TARGET: usize = 1_000_000;
 
@@ -100,6 +113,22 @@ fn typing(ix: &Index, out: &mut Report) -> Res<()> {
         writeln!(out, "    {name:<9} {}", percentiles(g))?;
     }
     writeln!(out, "    la más lenta: «{}» ({:.2} ms)", slow.1, ms(slow.0))?;
+    for text in FILTERED {
+        let mut times = Vec::new();
+        let mut total = 0;
+        for _ in 0..60 {
+            let t = Instant::now();
+            let q = Query::with(text, &calendar());
+            total = search(ix, &q, 100, &cancel, cancel.begin(), &|_| true).map_or(0, |r| r.total);
+            times.push(t.elapsed());
+            std::thread::sleep(Duration::from_micros(500));
+        }
+        writeln!(
+            out,
+            "    {text:<44} {total:>7}  {}",
+            percentiles(&mut times)
+        )?;
+    }
     Ok(())
 }
 

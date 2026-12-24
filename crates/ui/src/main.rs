@@ -7,6 +7,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod catalog;
+#[cfg(windows)]
 mod config;
 #[cfg(windows)]
 mod field;
@@ -15,9 +17,13 @@ mod files;
 #[cfg(windows)]
 mod lang;
 #[cfg(windows)]
+mod settings;
+#[cfg(windows)]
 mod studio;
 #[cfg(windows)]
 mod tasks;
+#[cfg(windows)]
+mod usage;
 #[cfg(windows)]
 mod view;
 #[cfg(windows)]

@@ -6,7 +6,9 @@
 
 pub mod access;
 pub mod calc;
+pub mod filter;
 pub mod index;
+pub mod kinds;
 pub mod ntfs;
 pub mod protocol;
 pub mod search;

@@ -5,6 +5,7 @@ use crate::volume::Volume;
 use buscador_core::access::Verdicts;
 use buscador_core::protocol::{Item, MAX_REQUEST, Request, Response, VolumeStatus};
 use buscador_core::{Cancel, Query, search};
+use buscador_win::calendar::calendar;
 use buscador_win::event::Event;
 use buscador_win::pipe::{Connection, Listener};
 use buscador_win::security::Token;
@@ -157,7 +158,7 @@ impl Session {
             }
             Request::Search { id, limit, text } => {
                 let t = Instant::now();
-                let query = Query::new(&text);
+                let query = Query::with(&text, &calendar());
                 let (mut total, mut items) = (0, Vec::new());
                 for v in &volumes {
                     let (n, found) = self.search(v, &query, limit, cancel, ticket)?;
@@ -270,6 +271,23 @@ mod tests {
                 (1, vec!["X:\\publica\\informe-mio.txt".to_owned()])
             );
             assert_eq!(ask("ajeno"), (0, vec![]));
+            // Los filtros tampoco, ni siquiera por el nombre de la carpeta.
+            for q in [
+                "ext:txt",
+                "regex:informe",
+                "tamaño:9b",
+                "in:x:\\publica",
+                "*.txt",
+            ] {
+                assert_eq!(ask(q).0, 1, "{q}");
+            }
+            for q in [
+                "carpeta:privada",
+                "in:x:\\privada",
+                "in:desconocida ext:txt",
+            ] {
+                assert_eq!(ask(q), (0, vec![]), "{q}");
+            }
             // Un cambio de permisos se respeta en la búsqueda siguiente.
             close_public(&v);
             assert_eq!(ask("informe"), (0, vec![]));

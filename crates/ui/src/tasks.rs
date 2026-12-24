@@ -1,6 +1,7 @@
 //! Trabajo fuera del hilo de la ventana: búsquedas, carpetas, iconos y apertura
 //! de archivos. Los resultados se recogen con [`Tasks::news`].
 
+use crate::config;
 use crate::files::{self, Entry, Kind};
 use crate::lang::Lang;
 use buscador_core::protocol::{Item, Request, Response};
@@ -36,6 +37,9 @@ pub enum News {
         favorites: Vec<Entry>,
         drives: Vec<Entry>,
     },
+    Apps(Vec<Entry>),
+    /// Lo abierto hace poco que sigue existiendo.
+    Recent(Vec<Entry>),
 }
 
 #[derive(Clone)]
@@ -60,6 +64,7 @@ pub struct Tasks {
     out: Outbox,
     searches: Sender<Request>,
     jobs: Sender<Job>,
+    saving: Arc<Mutex<()>>,
 }
 
 const ICON_SIDE: i32 = 64;
@@ -86,6 +91,7 @@ impl Tasks {
             out,
             searches,
             jobs,
+            saving: Arc::default(),
         })
     }
 
@@ -119,6 +125,39 @@ impl Tasks {
         self.spawn(move |out| {
             let list = files::list(&path).ok();
             out.put(News::Listing { id, list });
+        });
+    }
+
+    /// Aplicaciones instaladas. Windows tarda un segundo largo en listarlas.
+    pub fn apps(&self) {
+        self.spawn(|out| {
+            if let Ok(all) = Shell::new().and_then(|s| s.apps()) {
+                let apps = all.into_iter().map(|(n, p)| Entry::app(n, p)).collect();
+                out.put(News::Apps(apps));
+            }
+        });
+    }
+
+    /// Comprueba en el disco cuáles de estos archivos siguen existiendo.
+    pub fn recent(&self, paths: Vec<PathBuf>) {
+        self.spawn(move |out| {
+            let files = paths.iter().filter(|p| p.is_absolute());
+            out.put(News::Recent(
+                files.filter_map(|p| Entry::from_path(p)).collect(),
+            ));
+        });
+    }
+
+    /// Guarda el uso sin que un corte a medias pueda dejarlo incompleto.
+    pub fn remember(&self, text: String) {
+        let lock = self.saving.clone();
+        self.spawn(move |_| {
+            let _one = lock.lock();
+            if let Some(path) = config::path("uso.txt") {
+                let new = path.with_extension("nuevo");
+                let _ = path.parent().map(std::fs::create_dir_all);
+                let _ = std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, &path));
+            }
         });
     }
 

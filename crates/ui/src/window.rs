@@ -3,7 +3,9 @@
 use crate::app::{Action, App, BAR, Service, WIDTH};
 use crate::config::{self, Config};
 use crate::tasks::{News, Tasks};
+use crate::usage::Usage;
 use crate::view::{Look, View};
+use buscador_win::calendar::calendar;
 use buscador_win::desktop::{
     self, Input, Monitor, Preferences, Window as Handle, allow_foreground, monitor, take_win_s,
 };
@@ -11,6 +13,7 @@ use buscador_win::process;
 use buscador_win::stage::Stage;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use windows_canvas::{GpuDevice, SwapChain};
 use windows_core::{IUnknown, Result};
 use windows_window::Window;
@@ -20,6 +23,8 @@ const TITLE: &str = "Buscador — ventana de búsqueda";
 const MARGIN: f32 = 64.0;
 /// Parpadeo del cursor, y también cada cuánto se reintenta la conexión.
 const BLINK: u32 = 530;
+/// Cada cuánto se buscan aplicaciones nuevas, y solo al mostrar la ventana.
+const APPS_EVERY: Duration = Duration::from_secs(120);
 
 const WS_POPUP: u32 = 0x8000_0000;
 const WS_EX_TOPMOST: u32 = 0x8;
@@ -48,6 +53,7 @@ pub struct Ui {
     height: f32,
     /// Lo que tardó el servicio en la última búsqueda.
     pub micros: u32,
+    apps_at: Instant,
 }
 
 pub fn run() -> Result<()> {
@@ -121,9 +127,16 @@ impl Ui {
             high_half: None,
             height: 0.0,
             micros: 0,
+            apps_at: Instant::now(),
         };
+        if config.history {
+            let text = config::path("uso.txt").and_then(|p| std::fs::read_to_string(p).ok());
+            ui.app.usage = Some(Usage::parse(&text.unwrap_or_default()));
+        }
         ui.style()?;
+        ui.tasks.apps();
         ui.tasks.home();
+        ui.recent();
         ui.tasks.check();
         ui.draw();
         Ok(ui)
@@ -219,8 +232,20 @@ impl Ui {
         }
         self.visible = true;
         self.handle.set_timer(Some(BLINK));
+        self.app.calendar = calendar();
         self.tasks.check();
         self.tasks.home();
+        self.recent();
+        if self.apps_at.elapsed() > APPS_EVERY {
+            self.apps_at = Instant::now();
+            self.tasks.apps();
+        }
+    }
+
+    fn recent(&self) {
+        if let Some(u) = &self.app.usage {
+            self.tasks.recent(u.paths());
+        }
     }
 
     pub fn hide(&mut self) {
@@ -355,6 +380,11 @@ impl Ui {
                         self.act(more);
                     }
                 }
+                Action::Remember => {
+                    if let Some(u) = &self.app.usage {
+                        self.tasks.remember(u.text());
+                    }
+                }
                 Action::Hide => hide = true,
             }
         }
@@ -371,6 +401,10 @@ impl Ui {
         if all.is_empty() {
             return;
         }
+        // Con una respuesta en camino, los iconos se dibujan junto a ella: hacerlo
+        // antes la retrasaría un fotograma entero.
+        let only_data = |n: &News| matches!(n, News::Icon { .. } | News::Apps(_) | News::Recent(_));
+        let later = self.app.waiting() && all.iter().all(only_data);
         let mut actions = Vec::new();
         for n in all {
             match n {
@@ -401,7 +435,12 @@ impl Ui {
                 News::Listing { id, list } => actions.extend(self.app.set_listing(id, list)),
                 News::Icon { path, pixels } => self.view.set_icon(path, pixels),
                 News::Home { favorites, drives } => self.app.set_home(favorites, drives),
+                News::Apps(all) => self.app.catalog.set_apps(all),
+                News::Recent(all) => self.app.catalog.set_recent(all),
             }
+        }
+        if later {
+            return;
         }
         self.act(actions);
     }

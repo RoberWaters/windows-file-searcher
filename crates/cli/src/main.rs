@@ -110,7 +110,15 @@ fn index(a: &Args) -> Res<()> {
 fn show(ix: &Index, text: &str, max: usize) {
     let c = Cancel::default();
     let t = Instant::now();
-    let r = search(ix, &Query::new(text), max, &c, c.begin(), &|_| true).unwrap_or_default();
+    let r = search(
+        ix,
+        &Query::with(text, &buscador_win::calendar::calendar()),
+        max,
+        &c,
+        c.begin(),
+        &|_| true,
+    )
+    .unwrap_or_default();
     let dt = t.elapsed();
     for h in &r.hits {
         println!(

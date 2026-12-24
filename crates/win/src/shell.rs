@@ -21,13 +21,17 @@ use windows::Win32::UI::Shell::{
     FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos, IEnumShellItems, ILFree, IShellItem,
     IShellItemImageFactory, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC, SHCreateItemFromParsingName,
     SHELLEXECUTEINFOW, SHGetKnownFolderPath, SHOpenFolderAndSelectItems, SHParseDisplayName, SIGDN,
-    SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, SIIGBF_ICONONLY, ShellExecuteExW,
+    SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, SIIGBF_ICONONLY,
+    ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{GUID, PCWSTR, PWSTR};
 
 /// Acceso rápido, con las carpetas que ancla cada usuario.
 const QUICK_ACCESS: &str = "shell:::{679F85CB-0220-4080-B29B-5540CC05AAB6}";
+
+/// Todas las aplicaciones del menú Inicio, tanto de la Store como de escritorio.
+const APPS: &str = "shell:AppsFolder";
 
 /// Prepara el hilo actual para usar el Explorador mientras viva.
 pub struct Shell(PhantomData<*const ()>);
@@ -101,7 +105,9 @@ impl Shell {
     /// Abre un archivo con su programa, como al hacer doble clic.
     pub fn open(&self, path: &Path) -> io::Result<()> {
         let file = wide(path.as_os_str());
-        let dir = path.parent().map(|p| wide(p.as_os_str()));
+        // Las aplicaciones y las páginas de Configuración no son archivos.
+        let dir = path.is_absolute().then(|| path.parent()).flatten();
+        let dir = dir.map(|p| wide(p.as_os_str()));
         let mut info = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_NOASYNC,
@@ -146,36 +152,61 @@ impl Shell {
 
     /// Carpetas del Acceso rápido, con el nombre que muestra el Explorador.
     pub fn favorites(&self) -> io::Result<Vec<(String, PathBuf)>> {
-        let name = wide(OsStr::new(QUICK_ACCESS));
-        let mut out = Vec::new();
-        // SAFETY: interfaces COM usadas en su hilo; `next` tiene sitio para el
-        // elemento que se pide.
-        unsafe {
-            let folder: IShellItem =
-                SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).map_err(os_error)?;
-            let list: IEnumShellItems = folder
-                .BindToHandler(None, &BHID_EnumItems)
-                .map_err(os_error)?;
-            loop {
-                let mut next = [None];
-                if list.Next(&mut next, None).is_err() {
-                    break;
-                }
-                let [Some(item)] = next else { break };
-                let wanted = SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_STREAM;
-                let is = item.GetAttributes(wanted).unwrap_or_default();
-                // Los ZIP se presentan como carpetas, pero también son archivos.
-                if is != SFGAO_FOLDER | SFGAO_FILESYSTEM {
-                    continue;
-                }
-                let text = |kind: SIGDN| item.GetDisplayName(kind).ok().map(|p| take(p));
-                if let (Some(n), Some(p)) = (text(SIGDN_NORMALDISPLAY), text(SIGDN_FILESYSPATH)) {
-                    out.push((n.to_string_lossy().into_owned(), p.into()));
-                }
+        let wanted = SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_STREAM;
+        items(QUICK_ACCESS, SIGDN_FILESYSPATH, |item| {
+            // SAFETY: consulta sin punteros.
+            let is = unsafe { item.GetAttributes(wanted) }.unwrap_or_default();
+            // Los ZIP se presentan como carpetas, pero también son archivos.
+            is == SFGAO_FOLDER | SFGAO_FILESYSTEM
+        })
+    }
+
+    /// Aplicaciones con su nombre y lo que [`Shell::open`] necesita para abrirlas.
+    pub fn apps(&self) -> io::Result<Vec<(String, PathBuf)>> {
+        let all = items(APPS, SIGDN_PARENTRELATIVEPARSING, |_| true)?;
+        let address = |id: PathBuf| {
+            if id.is_absolute() {
+                id
+            } else {
+                Path::new(APPS).join(id)
+            }
+        };
+        Ok(all.into_iter().map(|(n, id)| (n, address(id))).collect())
+    }
+}
+
+/// Contenido de una carpeta del Explorador: nombre visible, y `kind`.
+fn items(
+    folder: &str,
+    kind: SIGDN,
+    wanted: impl Fn(&IShellItem) -> bool,
+) -> io::Result<Vec<(String, PathBuf)>> {
+    let name = wide(OsStr::new(folder));
+    let mut out = Vec::new();
+    // SAFETY: interfaces COM usadas en su hilo; `next` tiene sitio para el
+    // elemento que se pide.
+    unsafe {
+        let folder: IShellItem =
+            SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).map_err(os_error)?;
+        let list: IEnumShellItems = folder
+            .BindToHandler(None, &BHID_EnumItems)
+            .map_err(os_error)?;
+        loop {
+            let mut next = [None];
+            if list.Next(&mut next, None).is_err() {
+                break;
+            }
+            let [Some(item)] = next else { break };
+            if !wanted(&item) {
+                continue;
+            }
+            let text = |kind: SIGDN| item.GetDisplayName(kind).ok().map(|p| take(p));
+            if let (Some(n), Some(p)) = (text(SIGDN_NORMALDISPLAY), text(kind)) {
+                out.push((n.to_string_lossy().into_owned(), p.into()));
             }
         }
-        Ok(out)
     }
+    Ok(out)
 }
 
 impl Drop for Shell {
@@ -252,5 +283,24 @@ mod tests {
         for (name, path) in shell.favorites().unwrap() {
             assert!(!name.is_empty() && path.is_absolute());
         }
+    }
+
+    /// Lo que se guarda de cada aplicación debe bastar para volver a encontrarla.
+    #[test]
+    fn encuentra_las_aplicaciones() {
+        let shell = Shell::new().unwrap();
+        let t = std::time::Instant::now();
+        let apps = shell.apps().unwrap();
+        println!("{} aplicaciones en {:?}", apps.len(), t.elapsed());
+        assert!(!apps.is_empty());
+        let t = std::time::Instant::now();
+        let mut lost = Vec::new();
+        for (name, path) in apps.iter().step_by(8) {
+            if shell.icon(path, 32).is_err() {
+                lost.push((name, path));
+            }
+        }
+        println!("iconos en {:?}; sin icono: {lost:?}", t.elapsed());
+        assert!(lost.len() * 100 <= apps.len());
     }
 }

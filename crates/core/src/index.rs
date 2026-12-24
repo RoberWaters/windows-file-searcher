@@ -26,6 +26,9 @@ pub mod flags {
     pub const DELETED: u8 = 8;
     /// El nombre original está en la columna `alt`.
     pub const ALT: u8 = 16;
+    /// Dentro de una carpeta del sistema, de un programa o de datos internos. Lo
+    /// calcula el índice, y solo influye en el orden de los resultados.
+    pub const INNER: u8 = 32;
 }
 
 /// Datos de una entrada, aparte de su nombre.
@@ -293,6 +296,79 @@ impl Index {
             .count();
         self.by_record = by_record;
         self.next_link = next_link;
+        self.mark_inner();
+    }
+
+    /// Marca lo que está dentro de carpetas internas, a cualquier nivel.
+    fn mark_inner(&mut self) {
+        // Por registro de carpeta: 1 si su contenido es normal, 2 si es interno.
+        let mut known = vec![0u8; self.by_record.len()];
+        let mut chain = Vec::new();
+        for id in 0..self.len() {
+            let mut record = self.parent[id];
+            let inner = loop {
+                match known.get(record as usize) {
+                    Some(0) => {}
+                    Some(k) => break *k == 2,
+                    None => break false,
+                }
+                let Some(dir) = self.first(record) else {
+                    break false;
+                };
+                if self.shelters(dir) {
+                    known[record as usize] = 2;
+                    break true;
+                }
+                chain.push(record);
+                if chain.len() > 4096 {
+                    break false;
+                }
+                record = self.parent[dir as usize];
+            };
+            for r in chain.drain(..) {
+                known[r as usize] = if inner { 2 } else { 1 };
+            }
+            self.set_inner(id, inner);
+        }
+    }
+
+    fn set_inner(&mut self, i: usize, inner: bool) {
+        self.flags[i] = self.flags[i] & !flags::INNER | if inner { flags::INNER } else { 0 };
+    }
+
+    /// Indica si esta carpeta, por sí misma, guarda contenido interno.
+    fn shelters(&self, dir: u32) -> bool {
+        const ANYWHERE: [&[u8]; 4] = [
+            b"node_modules",
+            b"site-packages",
+            b"__pycache__",
+            b"system volume information",
+        ];
+        const AT_ROOT: [&[u8]; 4] = [
+            b"windows",
+            b"windows.old",
+            b"program files",
+            b"program files (x86)",
+        ];
+        let parent = self.parent[dir as usize];
+        if parent == NONE {
+            // Windows marca la raíz de cada unidad como oculta.
+            return false;
+        }
+        let name = self.folded(dir);
+        self.flags(dir) & (flags::HIDDEN | flags::SYSTEM) != 0
+            || name.first() == Some(&b'.')
+            || ANYWHERE.contains(&name)
+            || AT_ROOT.contains(&name)
+                && self
+                    .first(parent)
+                    .is_some_and(|p| self.parent[p as usize] == NONE)
+    }
+
+    /// Indica si lo que hay en la carpeta es interno, por ella o por las suyas.
+    fn holds_inner(&self, record: u32) -> bool {
+        self.first(record)
+            .is_some_and(|d| self.flags(d) & flags::INNER != 0 || self.shelters(d))
     }
 
     /// Entradas almacenadas, incluidas las borradas.
@@ -425,6 +501,7 @@ impl Index {
         let state = state.unwrap_or(&empty);
         let is_dir = state.flags & flags::DIR != 0;
         let was_dir = old.iter().any(|i| self.is_dir(*i));
+        let held_inner = self.holds_inner(record);
         let mut pending: Vec<&(u32, Vec<u8>)> = state.names.iter().collect();
         let mut kept = Vec::new();
         let mut name = Vec::new();
@@ -478,6 +555,14 @@ impl Index {
         self.by_record[record as usize] = kept.first().copied().unwrap_or(NONE);
         for w in kept.windows(2) {
             self.next_link.insert(w[0], w[1]);
+        }
+        for id in kept {
+            let inner = self.holds_inner(self.parent[id as usize]);
+            self.set_inner(id as usize, inner);
+        }
+        // Al mover o renombrar una carpeta puede cambiar todo lo que contiene.
+        if is_dir && was_dir && held_inner != self.holds_inner(record) {
+            self.mark_inner();
         }
         Ok(structure && (is_dir || was_dir))
     }

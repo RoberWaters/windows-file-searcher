@@ -5,8 +5,8 @@ archivos de NTFS y busca en memoria. Sin telemetría ni conexiones de red.
 
 ## Estado
 
-Fases 1 a 3: índice, motor de búsqueda, línea de comandos, servicio con
-actualización en vivo y ventana de búsqueda.
+Fases 1 a 4: índice, motor de búsqueda, línea de comandos, servicio con
+actualización en vivo, ventana de búsqueda, aplicaciones, Configuración y filtros.
 
 ## Compilar
 
@@ -52,6 +52,38 @@ servicio en marcha para buscar; navegar por carpetas funciona sin él.
 
 Una operación como `(1250+380)*1,16` muestra su resultado, y Entrar lo copia.
 
+También encuentra las aplicaciones del menú Inicio y las páginas de Configuración
+de Windows, incluso sin el servicio en marcha.
+
+### Filtros
+
+Se combinan entre sí y con palabras. Entre comillas pueden llevar espacios. Los
+nombres en inglés también valen.
+
+| Filtro | Ejemplos |
+|---|---|
+| `ext:` | `ext:pdf`, `ext:docx,xlsx`, `*.pdf` |
+| `tipo:` (`type:`) | `documento`, `imagen`, `audio`, `video`, `codigo`, `comprimido`, `carpeta`, `app` |
+| `carpeta:` (`in:`, `folder:`) | `carpeta:descargas`, `carpeta:"C:\Mis cosas"` |
+| `tamaño:` (`size:`) | `>10mb`, `<1gb`, `1mb..5mb`, `grande`, `vacio` |
+| `fecha:` (`date:`) | `hoy`, `ayer`, `semana`, `mes`, `2024`, `2024-05`, `>=10/05/2024`, `2022..2023` |
+| `regex:` | `regex:^img_\d+`, sobre el nombre y sin distinguir mayúsculas |
+
+Con solo filtros, lo más reciente sale primero. Las carpetas de Windows valen en
+español y en inglés: `carpeta:descargas` busca también en `Downloads`.
+
+### Orden
+
+Cuenta primero cómo coincide el nombre: exacto, principio, iniciales, palabra,
+parte y parecido. Las aplicaciones suben, y baja lo que está en carpetas del
+sistema, de programas u ocultas. Lo que se abre sube según las veces y lo reciente
+que sea; cada apertura pierde la mitad de su peso en un mes.
+
+Las aperturas se guardan solo en `%LOCALAPPDATA%\Buscador\uso.txt`. Se pueden
+borrar eliminando el archivo, o no guardarse con `historial = no`.
+
+### Ajustes
+
 Los ajustes son opcionales y van en `%LOCALAPPDATA%\Buscador\ajustes.txt`. Se leen
 al abrir el programa:
 
@@ -60,6 +92,7 @@ atajo = ctrl+mayús+f
 tema = oscuro
 idioma = es
 win_s = sí
+historial = no
 ```
 
 Sin ellos, el tema y el idioma son los de Windows. `win_s` usa Win+S en lugar de la
@@ -116,6 +149,7 @@ red y ReFS las indexará la interfaz con los permisos de cada usuario.
 | `crates/core/src/walk.rs` | Recorrido paralelo para el resto de unidades |
 | `crates/core/src/index.rs` | Índice en columnas contiguas |
 | `crates/core/src/search.rs` | Búsqueda, clasificación y cancelación |
+| `crates/core/src/filter.rs` | Filtros `ext:`, `fecha:`, `tamaño:`… |
 | `crates/core/src/storage.rs` | Copia del índice en disco |
 | `crates/core/src/access.rs` | Qué entradas puede ver cada usuario |
 | `crates/core/src/protocol.rs` | Mensajes entre el servicio y sus clientes |
@@ -205,3 +239,27 @@ Son 312 teclas. En cuatro series de 156 a 312 teclas, tres quedaron entre 8,8 y
 
 Se repite con `buscador-ventana medir ARCHIVO`; `buscador-ventana capturas CARPETA`
 dibuja escenas de ejemplo sin mostrar nada en pantalla.
+
+## Resultados de la fase 4
+
+Mismo equipo, 1.457.475 entradas y los 100 mejores resultados.
+
+| Medida | p50 | p99 | Meta |
+|---|---|---|---|
+| Búsqueda por tecla en el motor | 2,4 ms | 6,8 ms (máximo 8,5) | 10 ms |
+| `ext:pdf` | 2,3 ms | 2,9 ms | 10 ms |
+| `tipo:imagen` (155.702 archivos) | 7,4 ms | 8,3 ms | 10 ms |
+| `carpeta:windows` (542.596 archivos) | 6,6 ms | 8,4 ms | 10 ms |
+| `regex:^img_\d+` | 6,3 ms | 7,2 ms | 10 ms |
+| Buscar aplicaciones y ajustes, en la ventana | 0,1 ms | 0,4 ms | |
+| Tecla hasta dibujar los resultados | 6,7-8,7 ms | 10,5-12,7 ms | 10 ms |
+
+La última no cumple la meta. Ese día el equipo estaba más cargado: la ventana de la
+fase 3, medida por turnos con esta, dio 10,8-11,0 ms en lugar de los 8,8 de antes.
+Con el servicio de la fase 4 y el portátil con batería subió a 12,6-12,7 ms. El motor
+no es la causa: medido por turnos con el de la fase 3 dio 6,8-6,9 ms frente a 6,7-7,0.
+También subió, de 8,3 a 10,3-10,6 ms, el tiempo hasta ver la letra, que no depende del
+servicio.
+
+El índice ocupa 97 MB, y la ventana 87 MB. Listar las aplicaciones lleva 1,2 s, en
+segundo plano: al arrancar, y al mostrar la ventana si han pasado dos minutos.

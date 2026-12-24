@@ -15,6 +15,8 @@ pub struct Config {
     pub lang: Lang,
     /// Usar Win+S en lugar de la búsqueda de Windows.
     pub win_s: bool,
+    /// Recordar lo que se abre, para mostrarlo antes.
+    pub history: bool,
 }
 
 const ALT_SPACE: Shortcut = Shortcut {
@@ -25,13 +27,14 @@ const ALT_SPACE: Shortcut = Shortcut {
     key: 0x20,
 };
 
-pub fn path() -> Option<PathBuf> {
+/// Archivo propio de este usuario.
+pub fn path(name: &str) -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(PathBuf::from(base).join(r"Buscador\ajustes.txt"))
+    Some(PathBuf::from(base).join("Buscador").join(name))
 }
 
 pub fn load() -> Config {
-    let text = path().and_then(|p| std::fs::read_to_string(p).ok());
+    let text = path("ajustes.txt").and_then(|p| std::fs::read_to_string(p).ok());
     parse(&text.unwrap_or_default(), spanish())
 }
 
@@ -41,6 +44,7 @@ fn parse(text: &str, spanish: bool) -> Config {
         dark: None,
         lang: if spanish { Lang::Es } else { Lang::En },
         win_s: false,
+        history: true,
     };
     for line in text.trim_start_matches('\u{FEFF}').lines() {
         let Some((name, value)) = line.split_once('=') else {
@@ -54,6 +58,7 @@ fn parse(text: &str, spanish: bool) -> Config {
             ("idioma", "es" | "español") => c.lang = Lang::Es,
             ("idioma", "en" | "inglés") => c.lang = Lang::En,
             ("win_s", "si" | "sí") => c.win_s = true,
+            ("historial", "no") => c.history = false,
             _ => {}
         }
     }
@@ -100,12 +105,13 @@ mod tests {
     #[test]
     fn lee_los_ajustes_e_ignora_los_errores() {
         let c = parse(
-            "\u{FEFF}Atajo = Ctrl+Mayús+F5\ntema=oscuro\n# nota\nidioma = klingon\nwin_s = sí",
+            "\u{FEFF}Atajo = Ctrl+Mayús+F5\ntema=oscuro\n# nota\nidioma = klingon\nwin_s = sí\nhistorial = no",
             true,
         );
         let s = c.shortcut;
         assert_eq!((s.ctrl, s.shift, s.alt, s.key), (true, true, false, 0x74));
         assert_eq!((c.dark, c.lang, c.win_s), (Some(true), Lang::Es, true));
+        assert!(!c.history && parse("", true).history);
         for bad in ["f", "mayús+a", "alt", "alt+f99", "alt+ñ", "", "alt++"] {
             let c = parse(&format!("atajo = {bad}"), false);
             assert_eq!(c.shortcut, ALT_SPACE, "{bad}");

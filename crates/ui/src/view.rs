@@ -509,7 +509,9 @@ impl View {
         };
         match app.rows.get(app.selected) {
             Some(Row::Entry(e)) => {
-                hint(&["Ctrl", ENTER_KEY], app.lang.show_in_folder());
+                if e.kind != Kind::Setting {
+                    hint(&["Ctrl", ENTER_KEY], app.lang.show_in_folder());
+                }
                 let open = if e.is_folder() {
                     app.lang.enter()
                 } else {
@@ -603,7 +605,11 @@ fn entry(pen: &Pen, e: &Entry, l: &Line, bitmap: Option<&Bitmap>) -> Result<()> 
         pen.text(&e.name, Font::Name, r, l.main);
     } else {
         let edge = right - 130.0;
-        let place = location(&e.path, l.home);
+        let place = match e.kind {
+            Kind::Setting => l.lang.setting().into(),
+            Kind::App if !e.is_file() => l.lang.application().into(),
+            _ => location(&e.path, l.home),
+        };
         pen.text(
             &e.name,
             Font::Name,
@@ -650,6 +656,7 @@ fn draw_icon(pen: &Pen, e: &Entry, r: Rect, bitmap: Option<&Bitmap>) -> Result<(
         Kind::Audio => tile(pen, r, 0xFF6482, 0xFA2D55, "\u{E8D6}"),
         Kind::Video => tile(pen, r, 0xBF7BF2, 0x8944D8, "\u{E714}"),
         Kind::App => tile(pen, r, 0xC7C7CC, 0x8E8E93, "\u{E7B8}"),
+        Kind::Setting => tile(pen, r, 0xA2A2A8, 0x6C6C72, "\u{E713}"),
         Kind::Document | Kind::Code | Kind::Archive | Kind::Other => {
             page(pen, r, e);
             Ok(())

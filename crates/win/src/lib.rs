@@ -2,6 +2,7 @@
 //! en este crate, y cada bloque explica por qué es correcto.
 #![cfg(windows)]
 
+pub mod calendar;
 pub mod client;
 pub mod desktop;
 pub mod drives;

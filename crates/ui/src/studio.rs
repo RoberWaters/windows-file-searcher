@@ -5,6 +5,7 @@ use crate::files::{Entry, Kind};
 use crate::lang::Lang;
 use crate::view::{Look, View};
 use crate::window::{Ui, create};
+use buscador_core::Query;
 use buscador_core::index::flags::DIR;
 use buscador_core::protocol::Item;
 use buscador_win::desktop::Key;
@@ -96,7 +97,7 @@ fn scenes() -> Vec<(&'static str, App)> {
     let home = std::env::home_dir().unwrap_or_default();
     let home = home.to_string_lossy();
     let item = |path: &str, dir: bool, size: u64, days: u32| Item {
-        score: 1,
+        score: 5 << 24,
         flags: if dir { DIR } else { 0 },
         size,
         mtime: now - days * 86_400,
@@ -167,8 +168,19 @@ fn scenes() -> Vec<(&'static str, App)> {
     });
     let mut offline = search("informe", &[], 0);
     offline.set_service(Service::Offline);
+    let mut programs = App::new(Lang::Es);
+    let app = |n: &str| Entry::app(n.into(), format!(r"shell:AppsFolder\{n}").into());
+    programs
+        .catalog
+        .set_apps(vec![app("Paint"), app("Panel de control")]);
+    let actions = programs.insert("pan");
+    if let [crate::app::Action::Search { id, .. }] = &actions[..] {
+        programs.set_results(*id, 0, &[]);
+    }
     vec![
         ("inicio", start),
+        ("programas", programs),
+        ("filtro", search("factura tamaño:>1x", &[], 0)),
         ("resultados", search("factura", &found, 1_284)),
         ("carpeta", inside),
         ("calculadora", search("(1250+380)*1,16", &[], 0)),
@@ -225,6 +237,19 @@ pub fn measure(file: &Path) -> Result<()> {
             *search as f64 / 1e3
         );
     }
+
+    // Parte de lo anterior que se va en buscar programas y ajustes.
+    let mut programs = Vec::new();
+    for _ in 0..50 {
+        for text in ["f", "co", "chrome", "informe 2024"] {
+            let t = Instant::now();
+            let n = u.app.catalog.search(|| Query::new(text), 100).len();
+            std::hint::black_box(n);
+            programs.push(t.elapsed());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    line(&mut out, "de ello, buscar programas", &mut programs);
 
     let mut shown = Vec::new();
     for _ in 0..10 {

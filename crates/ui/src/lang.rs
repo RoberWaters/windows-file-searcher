@@ -32,6 +32,9 @@ texts! {
     nothing: "No hay resultados", "No results";
     empty: "Esta carpeta está vacía", "This folder is empty";
     denied: "No se puede abrir esta carpeta", "This folder can’t be opened";
+    bad_filter: "Falta algo en el filtro, o no lo entiendo", "That filter is incomplete or not recognised";
+    application: "Aplicación", "Application";
+    setting: "Configuración", "Settings";
     offline: "El servicio del Buscador no está en marcha", "The search service isn’t running";
     indexing: "Preparando el índice…", "Building the index…";
     open: "Abrir", "Open";
@@ -58,6 +61,7 @@ impl Lang {
     pub fn group(self, k: Kind) -> &'static str {
         let (es, en) = match k {
             Kind::App => ("Aplicaciones", "Applications"),
+            Kind::Setting => ("Configuración", "Settings"),
             Kind::Folder | Kind::Drive => ("Carpetas", "Folders"),
             Kind::Document => ("Documentos", "Documents"),
             Kind::Image => ("Imágenes", "Images"),

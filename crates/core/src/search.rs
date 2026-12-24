@@ -11,6 +11,7 @@
 //!
 //! Cada bloque comprueba antes de empezar si la consulta se ha cancelado.
 
+use crate::filter::{Bound, Calendar, Filter};
 use crate::index::{Index, flags};
 use crate::text;
 use memchr::memmem::Finder;
@@ -64,12 +65,52 @@ pub struct Query {
     full: Vec<u8>,
     /// Palabras que deben aparecer todas, de más larga a más corta.
     terms: Vec<Vec<u8>>,
+    filter: Filter,
+}
+
+/// Separa por espacios, salvo entre comillas, que se quitan.
+fn words(input: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut quoted = false;
+    for c in input.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            _ if c.is_whitespace() && !quoted => out.push(String::new()),
+            _ => {
+                if let Some(w) = out.last_mut() {
+                    w.push(c);
+                }
+            }
+        }
+    }
+    out
 }
 
 impl Query {
+    /// Con las fechas en hora universal; ver [`Query::with`].
     pub fn new(input: &str) -> Self {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        Query::with(input, &Calendar::utc(now))
+    }
+
+    /// Interpreta lo escrito: palabras y filtros como `ext:pdf`.
+    pub fn with(input: &str, calendar: &Calendar) -> Self {
+        let mut filter = Filter::default();
         // El cero separa nombres en el índice, así que no puede buscarse.
-        let folded = text::fold_str(&input.replace('\0', " "));
+        let plain: Vec<String> = words(&input.replace('\0', " "))
+            .into_iter()
+            .filter(|w| {
+                // «*.pdf», como en el Explorador.
+                let (name, value) = match w.strip_prefix("*.") {
+                    Some(e) => ("ext", e),
+                    None => w.split_once(':').unwrap_or_default(),
+                };
+                !filter.add(name, value, calendar)
+            })
+            .collect();
+        let folded = text::fold_str(&plain.join(" "));
         let folded = String::from_utf8_lossy(&folded);
         let mut terms: Vec<Vec<u8>> = folded
             .split_whitespace()
@@ -78,11 +119,32 @@ impl Query {
         let full = terms.join(&b' ');
         terms.sort_by_key(|t| Reverse(t.len()));
         terms.dedup();
-        Query { full, terms }
+        Query {
+            full,
+            terms,
+            filter,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
+        self.terms.is_empty() && self.filter.is_empty()
+    }
+
+    /// No tiene palabras, solo filtros: los resultados van por fecha.
+    pub fn only_filters(&self) -> bool {
         self.terms.is_empty()
+    }
+
+    pub fn filter(&self) -> &Filter {
+        &self.filter
+    }
+
+    /// Las mismas palabras, sin filtros.
+    pub fn unfiltered(self) -> Self {
+        Query {
+            filter: Filter::default(),
+            ..self
+        }
     }
 }
 
@@ -94,8 +156,14 @@ pub struct Hit {
 }
 
 impl Hit {
-    pub fn class(&self) -> u32 {
-        self.score >> 24
+    /// Encontrado solo por parecido, no porque contenga lo escrito.
+    pub fn is_fuzzy(&self) -> bool {
+        self.score >> 24 <= Class::Fuzzy as u32
+    }
+
+    /// Lo buscado está al principio de una palabra o es el nombre entero.
+    pub fn is_word(&self) -> bool {
+        self.score >> 24 >= Class::WordStart as u32
     }
 }
 
@@ -215,6 +283,9 @@ pub fn search(
             .try_reduce(|| Top::new(limit, &floor), |a, b| Some(a.merge(b)))
     };
     let direct = Direct::new(ix, q, visible);
+    if q.only_filters() {
+        return Some(run(&|a, b, t| direct.newest_block(a, b, t))?.finish());
+    }
     let mut top = run(&|a, b, t| direct.block(a, b, t))?;
     if top.total < ENOUGH && q.full.len() >= MIN_FUZZY {
         let fuzzy = run(&|a, b, t| fuzzy_block(ix, q, &direct, a, b, t))?;
@@ -227,6 +298,7 @@ struct Direct<'a, V> {
     ix: &'a Index,
     visible: &'a V,
     q: &'a Query,
+    filter: Bound<'a>,
     finders: Vec<Finder<'a>>,
     full: Finder<'a>,
 }
@@ -238,6 +310,7 @@ impl<'a, V: Fn(u32) -> bool + Sync> Direct<'a, V> {
             ix,
             visible,
             q,
+            filter: q.filter.bind(ix),
             finders,
             full: Finder::new(q.full.as_slice()),
         }
@@ -278,7 +351,20 @@ impl<'a, V: Fn(u32) -> bool + Sync> Direct<'a, V> {
     }
 
     fn shown(&self, id: u32) -> bool {
-        !self.ix.is_deleted(id) && (self.visible)(id)
+        !self.ix.is_deleted(id) && (self.visible)(id) && self.filter.accepts(id)
+    }
+
+    /// Sin palabras que buscar: lo más reciente primero, y lo interno al final.
+    fn newest_block(&self, a: u32, b: u32, top: &mut Top) {
+        for id in a..b {
+            if self.shown(id) {
+                let inner = self.ix.flags(id) & (flags::INNER | flags::HIDDEN) != 0;
+                top.add(Hit {
+                    score: u32::from(!inner) << 31 | self.ix.mtime(id) >> 1,
+                    id: Reverse(id),
+                });
+            }
+        }
     }
 
     /// Una sola letra: la máscara de caracteres ya dice qué nombres la tienen.
@@ -431,12 +517,21 @@ fn entry_at(off: &[u32], from: u32, end: u32, at: u32) -> u32 {
     (lo + off[lo + 1..=hi].partition_point(|o| *o <= at)) as u32
 }
 
+/// Lo que baja en la lista un archivo interno del sistema o de un programa: el
+/// nombre exacto vale como unas iniciales en los documentos de quien busca.
+const INNER_PENALTY: u32 = 3;
+
 /// Clase en el byte alto; debajo, visibilidad, calidad difusa, brevedad y tipo.
 fn score(ix: &Index, id: u32, class: Class, quality: u32) -> u32 {
     let f = ix.flags(id);
+    let penalty = if f & flags::INNER == 0 {
+        0
+    } else {
+        INNER_PENALTY
+    };
     let visible = u32::from(f & (flags::HIDDEN | flags::SYSTEM) == 0);
     let len = (ix.off[id as usize + 1] - ix.off[id as usize]).min(255);
-    (class as u32) << 24
+    (class as u32).saturating_sub(penalty) << 24
         | visible << 23
         | quality.min(0x3FFF) << 9
         | (255 - len) << 1
@@ -625,6 +720,144 @@ mod tests {
         }
         let r = search(&ix, &Query::new("ajeno"), 9, &c, c.begin(), &|_| false).unwrap();
         assert_eq!((r.total, r.hits.len()), (0, 0));
+    }
+
+    /// Nombre, carpeta, tamaño, fecha y atributos de cada entrada.
+    fn tree(entries: &[(&str, u32, u64, u32, u8)]) -> Index {
+        let mut s = Segment::default();
+        for (i, (name, parent, size, mtime, flags)) in entries.iter().enumerate() {
+            s.push(
+                name.as_bytes(),
+                Meta {
+                    parent: *parent,
+                    record: i as u32,
+                    size: *size,
+                    mtime: *mtime,
+                    flags: *flags,
+                },
+            );
+        }
+        Index::from_segments("C:\\", vec![s]).unwrap()
+    }
+
+    #[test]
+    fn aplica_los_filtros() {
+        const D: u8 = flags::DIR;
+        // 2023-06-01, y 2024-06-01.
+        let (old, new) = (1_685_577_600, 1_717_200_000);
+        let ix = tree(&[
+            ("", NONE, 0, 0, D),
+            ("Mis Documentos", 0, 0, old, D),
+            ("Año 1", 1, 0, old, D),
+            ("Canción.pdf", 2, 5 << 20, old, 0),
+            ("informe-2024.PDF", 1, 10, new, 0),
+            ("informe.docx", 0, 3 << 30, new, 0),
+            (".pdf", 0, 1, new, 0),
+            ("pdf", 0, 0, new, D),
+        ]);
+        for (q, expected) in [
+            ("ext:pdf", &["informe-2024.PDF", "Canción.pdf"][..]),
+            ("*.docx", &["informe.docx"]),
+            (
+                "ext:docx,pdf informe",
+                &["informe.docx", "informe-2024.PDF"],
+            ),
+            ("informe ext:pdf", &["informe-2024.PDF"]),
+            ("infrme ext:docx", &["informe.docx"]),
+            (
+                "carpeta:documentos ext:pdf",
+                &["informe-2024.PDF", "Canción.pdf"],
+            ),
+            ("carpeta:\"año 1\"", &["Canción.pdf"]),
+            ("in:\"C:\\Mis Documentos\\Año 1\\\"", &["Canción.pdf"]),
+            ("tamaño:>1gb", &["informe.docx"]),
+            ("size:1mb..10mb", &["Canción.pdf"]),
+            (
+                "fecha:2024 tipo:documento",
+                &["informe.docx", "informe-2024.PDF"],
+            ),
+            ("fecha:2023-06 tipo:doc", &["Canción.pdf"]),
+            ("tipo:carpeta pdf", &["pdf"]),
+            ("regex:^canción", &["Canción.pdf"]),
+            ("regex:\\d{4}\\.pdf$", &["informe-2024.PDF"]),
+            // Un valor que no se entiende no debe parecer una búsqueda sin filtro.
+            ("informe tamaño:mucho", &[]),
+            ("informe regex:(", &[]),
+            // A medio escribir todavía no filtra.
+            ("ext: canc", &["Canción.pdf"]),
+        ] {
+            let mut found = names(&ix, q);
+            let mut expected = expected.to_vec();
+            if q.starts_with("fecha:2024") || q.starts_with("ext:docx,pdf") {
+                found.sort();
+                expected.sort();
+            }
+            assert_eq!(found, expected, "{q}");
+        }
+    }
+
+    #[test]
+    fn las_carpetas_de_windows_valen_en_los_dos_idiomas() {
+        const D: u8 = flags::DIR;
+        let ix = tree(&[
+            ("", NONE, 0, 0, D),
+            ("Downloads", 0, 0, 0, D),
+            ("uno.pdf", 1, 0, 0, 0),
+            ("Imágenes", 0, 0, 0, D),
+            ("dos.png", 3, 0, 0, 0),
+            ("Downloads viejos", 0, 0, 0, D),
+            ("tres.pdf", 5, 0, 0, 0),
+        ]);
+        for (q, expected) in [
+            ("carpeta:descargas ext:pdf", &["uno.pdf"][..]),
+            ("carpeta:desc ext:pdf", &["uno.pdf"]),
+            ("carpeta:de ext:pdf", &[]),
+            ("in:pictures ext:png", &["dos.png"]),
+            ("carpeta:imágenes ext:png", &["dos.png"]),
+        ] {
+            assert_eq!(names(&ix, q), expected, "{q}");
+        }
+    }
+
+    #[test]
+    fn lo_interno_queda_por_debajo() {
+        const D: u8 = flags::DIR;
+        let mut ix = tree(&[
+            ("", NONE, 0, 0, D | flags::HIDDEN | flags::SYSTEM),
+            ("Windows", 0, 0, 0, D),
+            ("System32", 1, 0, 0, D),
+            ("notas.txt", 2, 0, 0, 0),
+            ("Mis notas.txt", 0, 0, 0, 0),
+            ("notas del viaje.txt", 0, 0, 0, 0),
+            ("Proyectos", 0, 0, 0, D),
+            ("Windows", 6, 0, 0, D),
+            ("notas.log", 7, 0, 0, 0),
+        ]);
+        let order = [
+            "notas.log",
+            "notas del viaje.txt",
+            "notas.txt",
+            "Mis notas.txt",
+        ];
+        assert_eq!(names(&ix, "notas"), order);
+        // Una carpeta que pasa a ser interna arrastra su contenido, y al revés.
+        let mut state = |parent, name: &str| {
+            let names = vec![(parent, name.as_bytes().to_vec())];
+            ix.sync(
+                7,
+                Some(&crate::FileState {
+                    flags: D,
+                    names,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+            ix.flags(8) & flags::INNER != 0
+        };
+        assert!(state(6, "node_modules"));
+        assert!(!state(6, "otra"));
+        assert!(state(2, "otra"));
+        assert!(!state(0, "otra"));
     }
 
     #[test]

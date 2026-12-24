@@ -1,11 +1,14 @@
 //! Estado de la ventana y respuesta al teclado. No dibuja ni toca Windows: lo que
 //! hay que hacer fuera se devuelve como [`Action`].
 
+use crate::catalog::Catalog;
 use crate::field::{Field, Step};
-use crate::files::Entry;
+use crate::files::{Entry, Kind};
 use crate::lang::Lang;
+use crate::usage::{self, Usage};
+use buscador_core::filter::Calendar;
 use buscador_core::protocol::Item;
-use buscador_core::{calc, text};
+use buscador_core::{Query, calc, text};
 use buscador_win::desktop::Key;
 use std::path::{Path, PathBuf};
 
@@ -32,12 +35,20 @@ pub enum Row {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Action {
-    Search { id: u32, text: String },
-    List { id: u32, path: PathBuf },
+    Search {
+        id: u32,
+        text: String,
+    },
+    List {
+        id: u32,
+        path: PathBuf,
+    },
     Open(PathBuf),
     Reveal(PathBuf),
     Copy(String),
     Paste,
+    /// Guardar lo que se ha usado.
+    Remember,
     Hide,
 }
 
@@ -80,7 +91,15 @@ pub struct App {
     /// Fila que se elegirá al llegar la respuesta, al volver atrás.
     select_later: usize,
     denied: bool,
+    pub catalog: Catalog,
+    /// Sin él, no se recuerda lo que se abre.
+    pub usage: Option<Usage>,
+    /// Para entender «fecha:hoy».
+    pub calendar: Calendar,
 }
+
+/// Con menos resultados que estos se ofrecen programas de nombre parecido.
+const FEW: u32 = 20;
 
 impl App {
     pub fn new(lang: Lang) -> Self {
@@ -104,6 +123,9 @@ impl App {
             enter_later: None,
             select_later: 0,
             denied: false,
+            catalog: Catalog::new(lang),
+            usage: None,
+            calendar: Calendar::utc(usage::now() as i64),
         };
         a.build();
         a
@@ -161,7 +183,12 @@ impl App {
             self.pending = true;
             self.selected = self.first();
             self.scroll = 0.0;
-            if self.results.is_empty() {
+            if self.service == Service::Offline {
+                // Los programas se encuentran aunque el servicio no conteste.
+                self.pending = false;
+                self.rank(&[], 0);
+            }
+            if self.results.is_empty() || !self.pending {
                 self.build();
             }
             return vec![self.ask()];
@@ -189,10 +216,58 @@ impl App {
             return Vec::new();
         }
         self.pending = false;
-        self.total = total;
-        self.results = items.iter().map(Entry::from_item).collect();
+        self.rank(items, total);
         self.build();
         self.arrived()
+    }
+
+    fn parsed(&self) -> Query {
+        Query::with(self.query(), &self.calendar)
+    }
+
+    /// Junta los archivos del servicio con los programas y lo usado hace poco.
+    fn rank(&mut self, items: &[Item], total: u32) {
+        let query = self.parsed();
+        let now = usage::now();
+        // Sin palabras el orden es por fecha, y el uso no debe alterarlo.
+        let boost = |e: &Entry| match &self.usage {
+            Some(u) if !query.only_filters() => (u.boost(&e.path, now) * (1 << 24) as f32) as u32,
+            _ => 0,
+        };
+        let mut all: Vec<(u32, Entry)> = Vec::new();
+        self.total = total;
+        for i in items {
+            let e = Entry::from_item(i);
+            // Los accesos directos del menú Inicio ya salen como aplicaciones.
+            if in_start_menu(&e.path) {
+                self.total = self.total.saturating_sub(1);
+            } else {
+                all.push((i.score.saturating_add(boost(&e)), e));
+            }
+        }
+        for f in self.catalog.search(|| self.parsed(), LIMIT.into()) {
+            let e = f.entry;
+            let score = f.score.saturating_add(boost(&e));
+            if f.fuzzy && total >= FEW {
+                continue;
+            }
+            // Algunas aplicaciones se abren por la ruta de su programa, que el
+            // servicio también encuentra.
+            if let Some(same) = all.iter_mut().find(|(_, o)| o.path == e.path) {
+                if score > same.0 {
+                    *same = (score, e);
+                }
+                continue;
+            }
+            // El servicio ya cuenta los archivos, aunque no los haya enviado.
+            if !e.is_file() || total == 0 {
+                self.total += 1;
+            }
+            all.push((score, e));
+        }
+        all.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        all.truncate(LIMIT.into());
+        self.results = all.into_iter().map(|(_, e)| e).collect();
     }
 
     pub fn set_listing(&mut self, id: u32, list: Option<Vec<Entry>>) -> Vec<Action> {
@@ -223,6 +298,9 @@ impl App {
             self.service = s;
             if s == Service::Offline {
                 self.results.clear();
+                if self.place.is_none() && !self.query().is_empty() {
+                    self.rank(&[], 0);
+                }
                 self.pending = false;
                 self.enter_later = None;
             }
@@ -277,18 +355,14 @@ impl App {
                 add(&mut rows, title, list);
             }
             let note = match self.service {
+                // Lo que se ve son solo programas: conviene saberlo.
                 Service::Offline => Some(self.lang.offline()),
-                Service::Indexing => Some(self.lang.indexing()),
-                Service::Ready if self.pending => None,
-                Service::Ready => Some(self.lang.nothing()),
+                Service::Indexing if self.results.is_empty() => Some(self.lang.indexing()),
+                _ if self.pending || !rows.is_empty() => None,
+                _ if self.parsed().filter().is_invalid() => Some(self.lang.bad_filter()),
+                _ => Some(self.lang.nothing()),
             };
-            let calculated = !rows.is_empty() && self.service == Service::Ready;
-            if self.results.is_empty()
-                && !calculated
-                && let Some(n) = note
-            {
-                rows.push(Row::Note(n));
-            }
+            rows.extend(note.map(Row::Note));
         }
         self.rows = rows;
         self.selected = self.first();
@@ -524,18 +598,24 @@ impl App {
             Some(Row::Sum(v)) => vec![Action::Copy(v.clone()), Action::Hide],
             Some(Row::Entry(e)) => {
                 let e = e.clone();
-                if in_folder {
-                    // Un disco no está dentro de ninguna carpeta.
-                    let show = match e.path.parent() {
-                        Some(_) => Action::Reveal(e.path),
-                        None => Action::Open(e.path),
-                    };
-                    vec![show, Action::Hide]
-                } else if e.is_folder() {
-                    self.go(e)
-                } else {
-                    vec![Action::Open(e.path), Action::Hide]
+                let mut actions = Vec::new();
+                if let Some(u) = &mut self.usage {
+                    u.note(&e.path, usage::now());
+                    actions.push(Action::Remember);
                 }
+                if e.is_folder() && !in_folder {
+                    actions.extend(self.go(e));
+                    return actions;
+                }
+                // Un disco no está dentro de ninguna carpeta, ni un ajuste.
+                let inside = e.kind != Kind::Setting && e.path.parent().is_some();
+                actions.push(if in_folder && inside {
+                    Action::Reveal(e.path)
+                } else {
+                    Action::Open(e.path)
+                });
+                actions.push(Action::Hide);
+                actions
             }
             _ => match &self.place {
                 Some(p) if in_folder => vec![Action::Open(p.path.clone()), Action::Hide],
@@ -626,6 +706,14 @@ impl App {
     }
 }
 
+fn in_start_menu(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
+        && path
+            .components()
+            .any(|c| c.as_os_str().eq_ignore_ascii_case("Start Menu"))
+}
+
 fn memmem(text: &[u8], wanted: &[u8]) -> bool {
     text.windows(wanted.len()).any(|w| w == wanted)
 }
@@ -651,7 +739,7 @@ pub mod tests {
 
     pub fn item(path: &str, flags: u8) -> Item {
         Item {
-            score: 1,
+            score: 5 << 24,
             flags,
             size: 10,
             mtime: 1_700_000_000,
@@ -764,6 +852,73 @@ pub mod tests {
         assert_eq!(a.row_at(10.0, BAR + PAD + 5.0), None);
         assert_eq!(a.row_at(10.0, BAR + PAD + 35.0), Some(1));
         assert_eq!(a.row_at(10.0, 5.0), None);
+    }
+
+    #[test]
+    fn junta_programas_y_archivos_segun_el_uso() {
+        let start = |a: &mut App, text: &str, items: &[Item]| -> Vec<String> {
+            press(a, ESCAPE);
+            let n = id(&a.insert(text));
+            a.set_results(n, items.len() as u32, items);
+            a.results.iter().map(|e| e.name.clone()).collect()
+        };
+        let file = |path: &str, class: u32| Item {
+            score: class << 24 | 0xFF_FFFF,
+            ..item(path, 0)
+        };
+        let mut a = App::new(Lang::Es);
+        a.catalog = crate::catalog::tests::catalog();
+        a.usage = Some(Usage::default());
+        let files = [
+            file(r"C:\Codeblocks.txt", 5),
+            file(
+                r"C:\ProgramData\Start Menu\Programs\Visual Studio Code.lnk",
+                3,
+            ),
+            file(r"C:\mi code.txt", 3),
+        ];
+        let names = start(&mut a, "code", &files);
+        assert_eq!(names[..2], ["Visual Studio Code", "Codeblocks.txt"]);
+        assert!(!names.contains(&"Visual Studio Code.lnk".into()));
+        assert_eq!(a.total as usize, names.len());
+        // Una carpeta interna con el nombre exacto no tapa el programa. El motor
+        // ya la envía con la clase reducida.
+        let inner = [file(r"C:\\Users\\ana\\AppData\\x\\chrome", 4)];
+        assert_eq!(start(&mut a, "chrome", &inner)[0], "Google Chrome");
+        // Tampoco un archivo visible con ese nombre y otra extensión, con la
+        // puntuación que le da el motor.
+        let texture = [Item {
+            score: 6 << 24 | 1 << 23 | (255 - 10) << 1,
+            ..item(r"C:\Texturas\Chrome.dds", 0)
+        }];
+        assert_eq!(start(&mut a, "chrome", &texture)[0], "Google Chrome");
+        // Tras abrir varias veces el último, pasa al principio.
+        for _ in 0..8 {
+            start(&mut a, "mi code", &files[2..]);
+            let actions = press(&mut a, ENTER);
+            assert_eq!(actions[0], Action::Remember);
+            assert_eq!(actions[1], Action::Open(r"C:\mi code.txt".into()));
+        }
+        assert_eq!(start(&mut a, "code", &files)[0], "mi code.txt");
+        // Si se pide por fecha, el uso no cuenta.
+        let found = start(&mut a, "ext:txt", &files);
+        assert_eq!(found[0], "Codeblocks.txt");
+    }
+
+    #[test]
+    fn sin_servicio_encuentra_programas() {
+        let mut a = App::new(Lang::Es);
+        a.catalog = crate::catalog::tests::catalog();
+        a.set_service(Service::Offline);
+        a.insert("chrome");
+        assert_eq!(a.entry().unwrap().name, "Google Chrome");
+        assert!(matches!(&press(&mut a, ENTER)[0], Action::Open(p) if p.ends_with("Chrome")));
+        assert!(a.rows.contains(&Row::Note(Lang::Es.offline())));
+        a.insert(" fecha:nunca");
+        a.set_service(Service::Ready);
+        let n = a.id;
+        a.set_results(n, 0, &[]);
+        assert_eq!(a.rows, [Row::Note(Lang::Es.bad_filter())]);
     }
 
     #[test]

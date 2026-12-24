@@ -1,5 +1,6 @@
 //! Archivos y carpetas tal como se muestran en la lista.
 
+pub use buscador_core::kinds::Kind;
 use buscador_core::protocol::Item;
 use buscador_core::{index::flags, text};
 use buscador_win::shell::Known;
@@ -9,20 +10,6 @@ use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Kind {
-    App,
-    Folder,
-    Drive,
-    Document,
-    Image,
-    Audio,
-    Video,
-    Code,
-    Archive,
-    Other,
-}
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Entry {
@@ -34,42 +21,6 @@ pub struct Entry {
     pub size: Option<u64>,
     /// Segundos desde 1970; cero si no se sabe.
     pub modified: u32,
-}
-
-/// Extensiones por tipo. Las que faltan se muestran como «Otros».
-const TYPES: [(Kind, &str); 7] = [
-    (Kind::App, "exe lnk appref-ms msi msix appx bat cmd msc"),
-    (
-        Kind::Document,
-        "pdf doc docx docm odt rtf txt md xls xlsx xlsm ods csv ppt pptx pps ppsx odp epub pages \
-         numbers key tex one msg eml",
-    ),
-    (
-        Kind::Image,
-        "jpg jpeg png gif bmp webp svg ico tif tiff heic heif avif raw cr2 nef arw dng psd ai xcf \
-         fig sketch",
-    ),
-    (
-        Kind::Audio,
-        "mp3 wav flac aac ogg oga m4a wma opus aiff mid midi",
-    ),
-    (Kind::Video, "mp4 mkv avi mov wmv webm m4v mpg mpeg flv 3gp"),
-    (
-        Kind::Code,
-        "rs py js jsx ts tsx c h cpp hpp cc cs java kt go rb php swift html htm css scss json xml \
-         yaml yml toml ini sh ps1 sql ipynb vue lua dart r",
-    ),
-    (Kind::Archive, "zip rar 7z tar gz bz2 xz zst iso cab"),
-];
-
-pub fn kind_of(name: &str) -> Kind {
-    let Some((_, ext)) = name.rsplit_once('.') else {
-        return Kind::Other;
-    };
-    TYPES
-        .iter()
-        .find(|(_, all)| all.split_whitespace().any(|e| e.eq_ignore_ascii_case(ext)))
-        .map_or(Kind::Other, |(k, _)| *k)
 }
 
 impl Entry {
@@ -84,6 +35,30 @@ impl Entry {
         }
     }
 
+    /// Aplicación instalada; `path` es lo que Windows necesita para abrirla.
+    pub fn app(name: String, path: PathBuf) -> Self {
+        Entry {
+            kind: Kind::App,
+            ..Entry::folder(name, path, None)
+        }
+    }
+
+    /// Lee del disco un archivo o carpeta; `None` si ya no existe.
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let m = std::fs::metadata(path).ok()?;
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        Some(Entry {
+            kind: if m.is_dir() {
+                Kind::Folder
+            } else {
+                Kind::of(&name)
+            },
+            size: m.is_file().then(|| m.file_size()),
+            modified: unix(m.last_write_time()),
+            ..Entry::folder(display_name(name), path.to_owned(), None)
+        })
+    }
+
     pub fn from_item(i: &Item) -> Self {
         let path = PathBuf::from(OsString::from_wide(&text::wtf8_to_utf16(&i.path)));
         let name = path
@@ -93,13 +68,18 @@ impl Entry {
             .into_owned();
         let dir = i.flags & flags::DIR != 0;
         Entry {
-            kind: if dir { Kind::Folder } else { kind_of(&name) },
+            kind: if dir { Kind::Folder } else { Kind::of(&name) },
             size: (!dir).then_some(i.size),
             modified: i.mtime,
             known: None,
             name: display_name(name),
             path,
         }
+    }
+
+    /// Está en el disco: no es una aplicación del menú Inicio ni un ajuste.
+    pub fn is_file(&self) -> bool {
+        self.path.is_absolute()
     }
 
     pub fn is_folder(&self) -> bool {
@@ -142,7 +122,11 @@ pub fn list(dir: &Path) -> io::Result<Vec<Entry>> {
         let name = e.file_name().to_string_lossy().into_owned();
         let folder = m.file_attributes() & 0x10 != 0;
         out.push(Entry {
-            kind: if folder { Kind::Folder } else { kind_of(&name) },
+            kind: if folder {
+                Kind::Folder
+            } else {
+                Kind::of(&name)
+            },
             size: (!folder).then(|| m.file_size()),
             modified: unix(m.last_write_time()),
             known: None,
@@ -227,8 +211,8 @@ mod tests {
             v,
             ["árbol", "foto", "Foto 2", "foto 02b", "foto 10", "zeta"]
         );
-        assert_eq!(kind_of("Informe.PDF"), Kind::Document);
-        assert_eq!(kind_of("makefile"), Kind::Other);
+        assert_eq!(Kind::of("Informe.PDF"), Kind::Document);
+        assert_eq!(Kind::of("makefile"), Kind::Other);
         assert_eq!(display_name("Word.lnk".into()), "Word");
         assert_eq!(display_name(".lnk".into()), ".lnk");
     }
