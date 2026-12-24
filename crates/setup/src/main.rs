@@ -46,9 +46,14 @@ fn main() {
         _ => person::install(o, &t),
     };
     if let Err(e) = result {
+        // The innermost error is the one from Windows, which says what happened.
+        let mut e: &dyn std::error::Error = &*e;
+        while let Some(inner) = e.source() {
+            e = inner;
+        }
         eprintln!("Error: {e}");
         if !o.quiet {
-            person::explain(&*e, &t);
+            person::explain(e, &t);
         }
         std::process::exit(1);
     }
