@@ -1,4 +1,4 @@
-//! Mantiene el índice al día mientras la ventana está abierta.
+//! Keeps the index up to date while the window is open.
 
 use crate::files::{Scan, Stamp, followed, plan, scan};
 use crate::reading::{Outcome, Pool};
@@ -13,21 +13,21 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-/// Cada cuánto se guarda durante una lectura larga, para poder buscar en lo leído.
+/// How often to save during a long read, so that what was read can be searched.
 const SAVE_EVERY: Duration = Duration::from_secs(10);
-/// Tiempo sin cambios que se espera antes de leer: al guardar un documento, los
-/// programas lo escriben varias veces.
+/// Time without changes to wait before reading: when saving a document, programs
+/// write it several times.
 const CALM: Duration = Duration::from_secs(2);
-/// Aunque los cambios no paren.
+/// Even if the changes do not stop.
 const AT_MOST: Duration = Duration::from_secs(20);
-/// Para los archivos que otro programa tiene bloqueados, y las carpetas que han
-/// dejado de estar disponibles.
+/// For files that another program has locked, and folders that are no longer
+/// available.
 const RETRY: Duration = Duration::from_secs(60);
 
-/// Carpeta en la que algo ha cambiado.
+/// Folder in which something changed.
 enum Change {
     Inside(PathBuf),
-    /// No se sabe qué: hay que recorrerla entera.
+    /// Unknown what: it has to be walked whole.
     All(PathBuf),
 }
 
@@ -35,11 +35,11 @@ pub struct Updater {
     store: Store,
     pool: Pool,
     known: BTreeMap<PathBuf, Stamp>,
-    /// Carpetas ya recorridas.
+    /// Folders already walked.
     seen: BTreeSet<PathBuf>,
 }
 
-/// No regresa salvo error. `program` es el que lee los documentos.
+/// Does not return except on error. `program` is the one that reads the documents.
 pub fn run(dir: &Path, folders: &[PathBuf], program: PathBuf) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let _lock = lock(dir)?;
@@ -47,7 +47,7 @@ pub fn run(dir: &Path, folders: &[PathBuf], program: PathBuf) -> io::Result<()> 
     let (tx, changes) = channel();
     let folders = outermost(folders);
     for f in &folders {
-        // Se vigila antes de recorrer, para no perder nada entre medias.
+        // Watch before walking, so that nothing is missed in between.
         watch(f.clone(), tx.clone());
     }
     let mut later = u.update(&folders, true)?;
@@ -60,7 +60,7 @@ pub fn run(dir: &Path, folders: &[PathBuf], program: PathBuf) -> io::Result<()> 
     Ok(())
 }
 
-/// Impide que dos procesos escriban a la vez. El anterior puede tardar en cerrarse.
+/// Prevents two processes from writing at once. The previous one may take a while to close.
 fn lock(dir: &Path) -> io::Result<std::fs::File> {
     let mut tries = 0;
     loop {
@@ -78,10 +78,10 @@ fn lock(dir: &Path) -> io::Result<std::fs::File> {
     }
 }
 
-/// Quita las carpetas repetidas o que están dentro de otra.
+/// Removes folders that are repeated or inside another one.
 fn outermost(folders: &[PathBuf]) -> Vec<PathBuf> {
     let inside = |f: &PathBuf, g: &PathBuf| {
-        // Una carpeta que se salta al recorrer la de fuera debe seguir aparte.
+        // A folder that is skipped when walking the outer one must stay separate.
         f != g && f.strip_prefix(g).is_ok_and(followed)
     };
     let mut out: Vec<PathBuf> = Vec::new();
@@ -99,7 +99,7 @@ fn watch(folder: PathBuf, out: Sender<Change>) {
         loop {
             let _ = follow(&folder, &out, first);
             first = false;
-            // La carpeta ya no está, por ejemplo por desconectar un disco.
+            // The folder is gone, for example because a drive was disconnected.
             std::thread::sleep(RETRY);
         }
     });
@@ -125,7 +125,7 @@ fn follow(folder: &Path, out: &Sender<Change>, first: bool) -> io::Result<()> {
     }
 }
 
-/// Espera cambios y los reúne: carpetas que mirar y carpetas que recorrer enteras.
+/// Waits for changes and gathers them: folders to look at and folders to walk whole.
 fn next(
     changes: &Receiver<Change>,
     later: &BTreeSet<PathBuf>,
@@ -138,7 +138,7 @@ fn next(
     };
     let mut until: Option<Instant> = None;
     loop {
-        // `recv_timeout` no admite plazos tan largos que desborden el reloj.
+        // `recv_timeout` does not accept timeouts so long that they overflow the clock.
         match changes.recv_timeout(wait.min(Duration::from_secs(86_400))) {
             Ok(c) => {
                 match c {
@@ -169,13 +169,13 @@ impl Updater {
         })
     }
 
-    /// Pone al día el índice con lo que hay en `folders`. Con `whole` recorre
-    /// también las carpetas de dentro. Devuelve las que hay que volver a mirar.
+    /// Brings the index up to date with what is in `folders`. With `whole` it also
+    /// walks the folders inside. Returns those that have to be looked at again.
     pub fn update(&mut self, folders: &[PathBuf], whole: bool) -> io::Result<BTreeSet<PathBuf>> {
         let mut s = Scan::default();
         let none = BTreeSet::new();
         for f in folders {
-            // Una carpeta que se acaba de recorrer dentro de otra no se repite.
+            // A folder just walked as part of another is not repeated.
             if !s.listed.contains(f) {
                 scan(f, if whole { &none } else { &self.seen }, &mut s);
             }
@@ -193,14 +193,14 @@ impl Updater {
         }
         let mut saved = Instant::now();
         for path in &p.read {
-            // Puede haber cambiado mientras se leían los anteriores.
+            // It may have changed while the previous ones were being read.
             let Ok(stamp) = std::fs::metadata(path).map(|m| Stamp::of(&m)) else {
                 later.extend(path.parent().map(Path::to_owned));
                 continue;
             };
             let text = match self.pool.read(path)? {
                 Outcome::Text(t) => t,
-                Outcome::Nothing => String::new(),
+                Outcome::Nothing | Outcome::Picture(..) => String::new(),
                 Outcome::Later => {
                     later.extend(path.parent().map(Path::to_owned));
                     continue;
@@ -224,7 +224,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn junta_las_carpetas_y_los_cambios() {
+    fn merges_folders_and_changes() {
         let v = |a: &[&str]| a.iter().map(PathBuf::from).collect::<Vec<_>>();
         let all = v(&[
             r"C:\u\Docs",

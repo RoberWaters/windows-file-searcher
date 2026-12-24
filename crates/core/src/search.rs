@@ -1,15 +1,15 @@
-//! Búsqueda por escaneo paralelo del bloque de nombres.
+//! Search by parallel scan of the name block.
 //!
-//! 1. Pasada directa: `memmem` (SIMD, elegido en tiempo de ejecución) recorre los
-//!    nombres por bloques y clasifica cada coincidencia. A la vez comprueba las
-//!    iniciales («vsc» → «Visual Studio Code»).
-//! 2. Pasada difusa con nucleo, solo si la primera encuentra pocos resultados.
+//! 1. Direct pass: `memmem` (SIMD, chosen at run time) goes through the names in
+//!    blocks and classifies each match. At the same time it checks the
+//!    initials ("vsc" → "Visual Studio Code").
+//! 2. Fuzzy pass with nucleo, only if the first one finds few results.
 //!
-//! Los bloques comparten la peor puntuación que aún puede entrar en la lista. Las
-//! coincidencias que no pueden superarla solo se cuentan, lo que abarata las
-//! consultas de una o dos letras, que coinciden con cientos de miles de nombres.
+//! The blocks share the worst score that can still make it into the list. Matches
+//! that cannot beat it are only counted, which makes one- or two-letter queries
+//! cheaper, since they match hundreds of thousands of names.
 //!
-//! Cada bloque comprueba antes de empezar si la consulta se ha cancelado.
+//! Each block checks before starting whether the query has been cancelled.
 
 use crate::filter::{Bound, Calendar, Filter};
 use crate::index::{Index, flags};
@@ -22,16 +22,16 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-/// Entradas por bloque: menos de un milisegundo de trabajo cada uno.
+/// Entries per block: less than a millisecond of work each.
 const BLOCK: u32 = 16_384;
-/// Con menos resultados directos que estos se intenta la búsqueda difusa.
+/// With fewer direct results than this, the fuzzy search is tried.
 const ENOUGH: usize = 20;
-/// Con menos letras, la búsqueda difusa coincide con casi todo.
+/// With fewer letters, the fuzzy search matches almost everything.
 const MIN_FUZZY: usize = 3;
-/// Puntuación mínima de nucleo por letra; por debajo, las letras están dispersas.
+/// Minimum nucleo score per letter; below it, the letters are scattered.
 const FUZZY_PER_CHAR: u32 = 18;
 
-/// Clase de coincidencia, de peor a mejor.
+/// Match class, from worst to best.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Class {
@@ -40,17 +40,17 @@ pub enum Class {
     WordStart,
     Initials,
     Prefix,
-    /// El nombre completo salvo la extensión.
+    /// The full name except the extension.
     Stem,
     Exact,
 }
 
-/// Detecta si ha llegado una consulta más nueva.
+/// Detects whether a newer query has arrived.
 #[derive(Default)]
 pub struct Cancel(AtomicU64);
 
 impl Cancel {
-    /// Empieza una consulta e invalida las anteriores.
+    /// Starts a query and invalidates the previous ones.
     pub fn begin(&self) -> u64 {
         self.0.fetch_add(1, Ordering::Relaxed) + 1
     }
@@ -61,14 +61,14 @@ impl Cancel {
 }
 
 pub struct Query {
-    /// Texto completo normalizado; puntúa mejor si aparece tal cual.
+    /// Full normalized text; scores better if it appears as is.
     full: Vec<u8>,
-    /// Palabras que deben aparecer todas, de más larga a más corta.
+    /// Words that must all appear, from longest to shortest.
     terms: Vec<Vec<u8>>,
     filter: Filter,
 }
 
-/// Separa por espacios, salvo entre comillas, que se quitan.
+/// Splits on spaces, except between quotes, which are removed.
 fn words(input: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     let mut quoted = false;
@@ -87,7 +87,7 @@ fn words(input: &str) -> Vec<String> {
 }
 
 impl Query {
-    /// Con las fechas en hora universal; ver [`Query::with`].
+    /// With dates in universal time; see [`Query::with`].
     pub fn new(input: &str) -> Self {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -95,14 +95,14 @@ impl Query {
         Query::with(input, &Calendar::utc(now))
     }
 
-    /// Interpreta lo escrito: palabras y filtros como `ext:pdf`.
+    /// Interprets what was typed: words and filters such as `ext:pdf`.
     pub fn with(input: &str, calendar: &Calendar) -> Self {
         let mut filter = Filter::default();
-        // El cero separa nombres en el índice, así que no puede buscarse.
+        // Zero separates names in the index, so it cannot be searched for.
         let plain: Vec<String> = words(&input.replace('\0', " "))
             .into_iter()
             .filter(|w| {
-                // «*.pdf», como en el Explorador.
+                // "*.pdf", as in Explorer.
                 let (name, value) = match w.strip_prefix("*.") {
                     Some(e) => ("ext", e),
                     None => w.split_once(':').unwrap_or_default(),
@@ -130,7 +130,7 @@ impl Query {
         self.terms.is_empty() && self.filter.is_empty()
     }
 
-    /// No tiene palabras, solo filtros: los resultados van por fecha.
+    /// Has no words, only filters: the results are ordered by date.
     pub fn only_filters(&self) -> bool {
         self.terms.is_empty()
     }
@@ -139,19 +139,19 @@ impl Query {
         &self.filter
     }
 
-    /// Las palabras, normalizadas y en el orden en que se escribieron.
+    /// The words, normalized and in the order they were typed.
     pub fn text(&self) -> &str {
-        // Siempre es texto válido: se crea a partir de uno.
+        // It is always valid text: it is created from one.
         std::str::from_utf8(&self.full).unwrap_or_default()
     }
 
-    /// Entradas que cumplen los filtros, sin tener en cuenta las palabras.
+    /// Entries that satisfy the filters, regardless of the words.
     pub fn filtered(&self, ix: &Index) -> Vec<u32> {
         let f = self.filter.bind(ix);
         (0..ix.len() as u32).filter(|id| f.accepts(*id)).collect()
     }
 
-    /// Las mismas palabras, sin filtros.
+    /// The same words, without filters.
     pub fn unfiltered(self) -> Self {
         Query {
             filter: Filter::default(),
@@ -163,17 +163,17 @@ impl Query {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Hit {
     pub score: u32,
-    /// A igualdad de puntos gana la entrada más antigua del índice.
+    /// On equal points the oldest entry in the index wins.
     pub id: Reverse<u32>,
 }
 
 impl Hit {
-    /// Encontrado solo por parecido, no porque contenga lo escrito.
+    /// Found only by similarity, not because it contains what was typed.
     pub fn is_fuzzy(&self) -> bool {
         self.score >> 24 <= Class::Fuzzy as u32
     }
 
-    /// Lo buscado está al principio de una palabra o es el nombre entero.
+    /// What was searched for is at the start of a word or is the whole name.
     pub fn is_word(&self) -> bool {
         self.score >> 24 >= Class::WordStart as u32
     }
@@ -181,18 +181,18 @@ impl Hit {
 
 #[derive(Default, Debug)]
 pub struct Results {
-    /// Los mejores, de mayor a menor puntuación.
+    /// The best ones, from highest to lowest score.
     pub hits: Vec<Hit>,
-    /// Coincidencias encontradas, aunque no se devuelvan todas.
+    /// Matches found, even if not all are returned.
     pub total: usize,
 }
 
-/// Montículo acotado con los mejores resultados de un bloque.
+/// Bounded heap with the best results of a block.
 struct Top<'a> {
     heap: BinaryHeap<Reverse<Hit>>,
     limit: usize,
     total: usize,
-    /// Puntuación que ya alcanzan `limit` resultados de algún bloque.
+    /// Score already reached by `limit` results of some block.
     floor: &'a AtomicU32,
 }
 
@@ -206,8 +206,8 @@ impl<'a> Top<'a> {
         }
     }
 
-    /// Indica si la entrada, con esta clase como máximo, ya no puede entrar en
-    /// la lista. Evita averiguar la clase exacta.
+    /// Tells whether the entry, with this class at most, can no longer make it into
+    /// the list. Avoids working out the exact class.
     fn hopeless(&self, ix: &Index, id: u32, best: Class) -> bool {
         score(ix, id, best, 0) < self.floor.load(Ordering::Relaxed)
     }
@@ -237,7 +237,7 @@ impl<'a> Top<'a> {
 
     fn raise(&self) {
         if let Some(w) = self.heap.peek() {
-            // Evita escribir en memoria compartida si no hay mejora.
+            // Avoids writing to shared memory if there is no improvement.
             if w.0.score > self.floor.load(Ordering::Relaxed) {
                 self.floor.fetch_max(w.0.score, Ordering::Relaxed);
             }
@@ -266,8 +266,8 @@ impl<'a> Top<'a> {
     }
 }
 
-/// Busca en el índice entre las entradas que `visible` acepta; las demás no
-/// cuentan ni en el total. Devuelve `None` si la consulta se canceló.
+/// Searches the index among the entries that `visible` accepts; the others do not
+/// count, not even in the total. Returns `None` if the query was cancelled.
 pub fn search(
     ix: &Index,
     q: &Query,
@@ -276,7 +276,7 @@ pub fn search(
     ticket: u64,
     visible: &(impl Fn(u32) -> bool + Sync),
 ) -> Option<Results> {
-    // Un nombre no puede cumplir `contenido:`; eso lo busca otro índice.
+    // A name cannot satisfy `content:`; another index searches for that.
     if q.is_empty() || limit == 0 || !q.filter.content().is_empty() {
         return Some(Results::default());
     }
@@ -347,7 +347,7 @@ impl<'a, V: Fn(u32) -> bool + Sync> Direct<'a, V> {
             let next = ix.off[id as usize + 1] as usize;
             if self.shown(id) {
                 let inside = at as usize - ix.off[id as usize] as usize;
-                // Con varias palabras, la frase completa podría puntuar más.
+                // With several words, the full phrase could score higher.
                 if single && inside > 0 && top.hopeless(ix, id, Class::WordStart) {
                     top.total += 1;
                 } else if let Some(class) = self.classify(id, inside) {
@@ -367,7 +367,7 @@ impl<'a, V: Fn(u32) -> bool + Sync> Direct<'a, V> {
         !self.ix.is_deleted(id) && (self.visible)(id) && self.filter.accepts(id)
     }
 
-    /// Sin palabras que buscar: lo más reciente primero, y lo interno al final.
+    /// No words to search for: most recent first, and internal ones at the end.
     fn newest_block(&self, a: u32, b: u32, top: &mut Top) {
         for id in a..b {
             if self.shown(id) {
@@ -380,7 +380,7 @@ impl<'a, V: Fn(u32) -> bool + Sync> Direct<'a, V> {
         }
     }
 
-    /// Una sola letra: la máscara de caracteres ya dice qué nombres la tienen.
+    /// A single letter: the character mask already tells which names have it.
     fn letter_block(&self, c: u8, a: u32, b: u32, top: &mut Top) {
         let ix = self.ix;
         let bit = text::char_mask(&[c]);
@@ -406,7 +406,7 @@ impl<'a, V: Fn(u32) -> bool + Sync> Direct<'a, V> {
         }
     }
 
-    /// Clase de una entrada que contiene el primer término en la posición `at`.
+    /// Class of an entry that contains the first term at position `at`.
     fn classify(&self, id: u32, at: usize) -> Option<Class> {
         let name = self.ix.folded(id);
         let mut class = self.place(id, name, &self.finders[0], &self.q.terms[0], at);
@@ -414,7 +414,7 @@ impl<'a, V: Fn(u32) -> bool + Sync> Direct<'a, V> {
             for (f, t) in self.finders.iter().zip(&self.q.terms).skip(1) {
                 class = class.min(self.place(id, name, f, t, f.find(name)?));
             }
-            // Varias palabras sueltas nunca superan a la frase completa.
+            // Several separate words never beat the full phrase.
             class = class.min(Class::WordStart);
             if let Some(p) = self.full.find(name) {
                 class = class.max(self.place(id, name, &self.full, &self.q.full, p));
@@ -423,7 +423,7 @@ impl<'a, V: Fn(u32) -> bool + Sync> Direct<'a, V> {
         Some(class)
     }
 
-    /// Mejor posición del término dentro del nombre, a partir de la primera.
+    /// Best position of the term within the name, starting from the first.
     fn place(&self, id: u32, name: &[u8], f: &Finder, term: &[u8], first: usize) -> Class {
         if first == 0 {
             return match name.get(term.len()) {
@@ -451,7 +451,7 @@ impl<'a, V: Fn(u32) -> bool + Sync> Direct<'a, V> {
         if prev < 128 && !prev.is_ascii_alphanumeric() {
             return true;
         }
-        // «camelCase»: mayúscula tras minúscula. Sin datos si hay nombre aparte.
+        // "camelCase": uppercase after lowercase. No data if the name is stored apart.
         let base = self.ix.off[id as usize] as usize;
         self.ix.flags(id) & flags::ALT == 0
             && self.ix.is_upper(base + at)
@@ -467,7 +467,7 @@ impl<'a, V: Fn(u32) -> bool + Sync> Direct<'a, V> {
         }
         let ix = self.ix;
         for id in a..b {
-            // Casi todas las entradas se descartan con la primera letra.
+            // Almost all entries are discarded by the first letter.
             if ix.pool[ix.off[id as usize] as usize] == term[0]
                 && self.matches_initials(id, term)
                 && self.shown(id)
@@ -480,9 +480,9 @@ impl<'a, V: Fn(u32) -> bool + Sync> Direct<'a, V> {
         }
     }
 
-    /// Las letras aparecen en orden y la primera inicia una palabra. Al teclear
-    /// con prisa rara vez falla la primera letra, y exigirla evita puntuar decenas
-    /// de miles de nombres que solo coinciden por azar.
+    /// The letters appear in order and the first one starts a word. When typing in a
+    /// hurry the first letter is rarely wrong, and requiring it avoids scoring tens
+    /// of thousands of names that only match by chance.
     fn scattered(&self, id: u32, name: &[u8], term: &[u8]) -> bool {
         let start = memchr::memchr_iter(term[0], name).find(|p| self.starts_word(id, name, *p));
         let Some(start) = start else { return false };
@@ -498,7 +498,7 @@ impl<'a, V: Fn(u32) -> bool + Sync> Direct<'a, V> {
         next.is_none()
     }
 
-    /// Las primeras palabras empiezan, en orden, por las letras del término.
+    /// The first words start, in order, with the letters of the term.
     fn matches_initials(&self, id: u32, term: &[u8]) -> bool {
         let name = self.ix.folded(id);
         let mut want = term.iter();
@@ -512,13 +512,13 @@ impl<'a, V: Fn(u32) -> bool + Sync> Direct<'a, V> {
                 next = want.next();
             }
         }
-        // Si además lo contiene seguido, ya lo contó la pasada directa.
+        // If it also contains it contiguously, the direct pass already counted it.
         next.is_none() && self.finders[0].find(name).is_none()
     }
 }
 
-/// Entrada que contiene la posición `at`, buscando desde `from`. Las
-/// coincidencias suelen estar cerca, así que se avanza a saltos crecientes.
+/// Entry that contains position `at`, searching from `from`. Matches are usually
+/// close by, so it advances in growing jumps.
 fn entry_at(off: &[u32], from: u32, end: u32, at: u32) -> u32 {
     let mut lo = from as usize;
     let mut step = 1;
@@ -530,11 +530,11 @@ fn entry_at(off: &[u32], from: u32, end: u32, at: u32) -> u32 {
     (lo + off[lo + 1..=hi].partition_point(|o| *o <= at)) as u32
 }
 
-/// Lo que baja en la lista un archivo interno del sistema o de un programa: el
-/// nombre exacto vale como unas iniciales en los documentos de quien busca.
+/// How far an internal system or program file drops in the list: its exact name
+/// ranks like initials in the documents of the person searching.
 const INNER_PENALTY: u32 = 3;
 
-/// Clase en el byte alto; debajo, visibilidad, calidad difusa, brevedad y tipo.
+/// Class in the high byte; below it, visibility, fuzzy quality, brevity and kind.
 fn score(ix: &Index, id: u32, class: Class, quality: u32) -> u32 {
     let f = ix.flags(id);
     let penalty = if f & flags::INNER == 0 {
@@ -552,7 +552,7 @@ fn score(ix: &Index, id: u32, class: Class, quality: u32) -> u32 {
 }
 
 thread_local! {
-    /// El comparador reserva unos 135 KiB, por eso se reutiliza en cada hilo.
+    /// The matcher allocates about 135 KiB, so it is reused in each thread.
     static MATCHER: RefCell<(Matcher, Vec<char>, Vec<u8>)> =
         RefCell::new((Matcher::new(Config::DEFAULT), Vec::new(), Vec::new()));
 }
@@ -584,7 +584,7 @@ fn fuzzy_block(
             {
                 continue;
             }
-            // Con el nombre original, nucleo premia los cambios de mayúscula.
+            // With the original name, nucleo rewards case changes.
             name.clear();
             if ix.flags(id) & flags::ALT == 0 {
                 ix.name_into(id, name);
@@ -647,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn ordena_por_clase() {
+    fn orders_by_class() {
         let ix = index(&[
             "",
             "autocode.txt",
@@ -672,7 +672,7 @@ mod tests {
     }
 
     #[test]
-    fn iniciales_acentos_y_varias_palabras() {
+    fn initials_accents_and_multiple_words() {
         let ix = index(&[
             "",
             "Visual Studio Code.lnk",
@@ -690,14 +690,14 @@ mod tests {
     }
 
     #[test]
-    fn difusa_tolera_letras_omitidas() {
+    fn fuzzy_tolerates_omitted_letters() {
         let ix = index(&["", "Presupuesto.xlsx", "zzpzzrzzszzpzz.bin"]);
         assert_eq!(names(&ix, "presuesto"), ["Presupuesto.xlsx"]);
         assert!(names(&ix, "prsp").iter().all(|n| n != "zzpzzrzzszzpzz.bin"));
     }
 
     #[test]
-    fn consultas_vacias_y_canceladas() {
+    fn empty_and_cancelled_queries() {
         let ix = index(&["", "a"]);
         assert!(names(&ix, "").is_empty());
         assert!(names(&ix, " \0 ").is_empty());
@@ -707,9 +707,9 @@ mod tests {
         assert!(search(&ix, &Query::new("a"), 5, &c, old, &|_| true).is_none());
     }
 
-    /// Lo que un usuario no puede ver no aparece ni se delata en el recuento.
+    /// What a user cannot see neither appears nor is given away by the count.
     #[test]
-    fn respeta_la_visibilidad() {
+    fn respects_visibility() {
         let ix = index(&[
             "",
             "informe mio.txt",
@@ -735,7 +735,7 @@ mod tests {
         assert_eq!((r.total, r.hits.len()), (0, 0));
     }
 
-    /// Nombre, carpeta, tamaño, fecha y atributos de cada entrada.
+    /// Name, folder, size, date and attributes of each entry.
     fn tree(entries: &[(&str, u32, u64, u32, u8)]) -> Index {
         let mut s = Segment::default();
         for (i, (name, parent, size, mtime, flags)) in entries.iter().enumerate() {
@@ -754,9 +754,9 @@ mod tests {
     }
 
     #[test]
-    fn aplica_los_filtros() {
+    fn applies_the_filters() {
         const D: u8 = flags::DIR;
-        // 2023-06-01, y 2024-06-01.
+        // 2023-06-01, and 2024-06-01.
         let (old, new) = (1_685_577_600, 1_717_200_000);
         let ix = tree(&[
             ("", NONE, 0, 0, D),
@@ -793,10 +793,10 @@ mod tests {
             ("tipo:carpeta pdf", &["pdf"]),
             ("regex:^canción", &["Canción.pdf"]),
             ("regex:\\d{4}\\.pdf$", &["informe-2024.PDF"]),
-            // Un valor que no se entiende no debe parecer una búsqueda sin filtro.
+            // A value that is not understood must not look like an unfiltered search.
             ("informe tamaño:mucho", &[]),
             ("informe regex:(", &[]),
-            // A medio escribir todavía no filtra.
+            // Half-typed, it does not filter yet.
             ("ext: canc", &["Canción.pdf"]),
         ] {
             let mut found = names(&ix, q);
@@ -810,7 +810,7 @@ mod tests {
     }
 
     #[test]
-    fn las_carpetas_de_windows_valen_en_los_dos_idiomas() {
+    fn windows_folders_work_in_both_languages() {
         const D: u8 = flags::DIR;
         let ix = tree(&[
             ("", NONE, 0, 0, D),
@@ -833,7 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn lo_interno_queda_por_debajo() {
+    fn internal_files_rank_lower() {
         const D: u8 = flags::DIR;
         let mut ix = tree(&[
             ("", NONE, 0, 0, D | flags::HIDDEN | flags::SYSTEM),
@@ -853,7 +853,7 @@ mod tests {
             "Mis notas.txt",
         ];
         assert_eq!(names(&ix, "notas"), order);
-        // Una carpeta que pasa a ser interna arrastra su contenido, y al revés.
+        // A folder that becomes internal takes its contents with it, and vice versa.
         let mut state = |parent, name: &str| {
             let names = vec![(parent, name.as_bytes().to_vec())];
             ix.sync(
@@ -874,30 +874,30 @@ mod tests {
     }
 
     #[test]
-    fn omite_borradas() {
+    fn skips_deleted() {
         let mut ix = index(&["", "uno.txt", "uno.log"]);
         ix.flags[1] |= flags::DELETED;
         assert_eq!(names(&ix, "uno"), ["uno.log"]);
     }
 
-    /// Descartar pronto no debe cambiar ni los mejores ni el recuento.
+    /// Discarding early must change neither the best ones nor the count.
     #[test]
-    fn el_descarte_temprano_no_altera_los_resultados() {
+    fn early_discard_does_not_change_the_results() {
         let ix = crate::synthetic::generate(60_000, 9);
         let c = Cancel::default();
         for q in ["a", "e", "7", "in", "re", "dll", "s"] {
             let query = Query::new(q);
             let few = search(&ix, &query, 25, &c, c.begin(), &|_| true).unwrap();
-            // Con un límite inalcanzable no se descarta nada.
+            // With an unreachable limit nothing is discarded.
             let all = search(&ix, &query, ix.len(), &c, c.begin(), &|_| true).unwrap();
             assert_eq!(few.total, all.total, "{q}");
             assert_eq!(few.hits, all.hits[..25], "{q}");
         }
     }
 
-    /// El escaneo por bloques debe coincidir con una búsqueda ingenua.
+    /// The block scan must agree with a naive search.
     #[test]
-    fn coincide_con_la_busqueda_ingenua() {
+    fn agrees_with_a_naive_search() {
         let ix = crate::synthetic::generate(60_000, 3);
         for q in [
             "a",

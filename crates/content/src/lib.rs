@@ -1,9 +1,9 @@
-//! Búsqueda dentro de los archivos.
+//! Search inside files.
 //!
-//! La ventana lee el índice con [`store::Reader`]. Lo mantiene otro proceso,
-//! `buscador-contenido`, que a su vez abre los documentos en un tercero: un archivo
-//! dañado solo puede cerrar ese último. Todos se ejecutan como el usuario, así que
-//! nunca se lee nada que él no pueda abrir.
+//! The window reads the index with [`store::Reader`]. Another process,
+//! `buscador-reader`, maintains it and in turn opens the documents in a third one: a
+//! damaged file can only crash that last one. They all run as the user, so nothing
+//! the user cannot open is ever read.
 #![cfg(windows)]
 #![forbid(unsafe_code)]
 

@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/win", "crates/service", "crates/cli", "crates/content", "crates/ui"]
+members = ["crates/core", "crates/win", "crates/service", "crates/cli", "crates/content", "crates/ui", "crates/setup"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.89"
 publish = false
@@ -22,6 +22,12 @@ debug = "line-tables-only"
 [profile.bench]
 inherits = "release"
 
-# Las pruebas recorren muchos datos: sin optimizar tardan demasiado.
+# Tests go through a lot of data: unoptimized, they take too long.
 [profile.dev]
 opt-level = 1
+
+# What gets distributed. `package.ps1` also strips this machine's paths.
+[profile.dist]
+inherits = "release"
+debug = false
+strip = true

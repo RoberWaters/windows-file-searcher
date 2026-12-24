@@ -1,4 +1,4 @@
-//! Días del calendario en la hora local.
+//! Calendar days in local time.
 
 use buscador_core::filter::{Calendar, date_of, day_number};
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
@@ -6,7 +6,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime};
 
 pub fn calendar() -> Calendar {
-    // SAFETY: no recibe punteros y siempre acierta.
+    // SAFETY: takes no pointers and always succeeds.
     let now = unsafe { GetLocalTime() };
     Calendar {
         today: day_number(now.wYear.into(), now.wMonth.into(), now.wDay.into()),
@@ -14,8 +14,8 @@ pub fn calendar() -> Calendar {
     }
 }
 
-/// Medianoche local de un día, en segundos desde 1970, según el horario de
-/// verano de esa fecha.
+/// Local midnight of a day, in seconds since 1970, according to the daylight
+/// saving time of that date.
 fn start(day: i64) -> i64 {
     let (year, month, d) = date_of(day);
     let local = SYSTEMTIME {
@@ -25,7 +25,7 @@ fn start(day: i64) -> i64 {
         ..Default::default()
     };
     let (mut utc, mut t) = (SYSTEMTIME::default(), FILETIME::default());
-    // SAFETY: punteros válidos a estructuras propias.
+    // SAFETY: valid pointers to our own structures.
     let ok = unsafe {
         TzSpecificLocalTimeToSystemTime(None, &local, &mut utc)
             .and_then(|()| SystemTimeToFileTime(&utc, &mut t))
@@ -44,7 +44,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn el_dia_empieza_a_medianoche_local() {
+    fn the_day_starts_at_local_midnight() {
         let c = calendar();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

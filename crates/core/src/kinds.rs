@@ -1,4 +1,4 @@
-//! Tipos de archivo según su extensión.
+//! File kinds by extension.
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -15,7 +15,7 @@ pub enum Kind {
     Other,
 }
 
-/// Extensiones de cada tipo. Las que faltan son [`Kind::Other`].
+/// Extensions of each kind. Missing ones are [`Kind::Other`].
 const TYPES: [(Kind, &str); 7] = [
     (Kind::App, "exe lnk appref-ms msi msix appx bat cmd msc"),
     (
@@ -59,7 +59,7 @@ impl Kind {
             .flat_map(|(_, all)| all.split_whitespace())
     }
 
-    /// Interpreta el valor de `tipo:`, ya en minúsculas y sin acentos.
+    /// Parses the value of `type:`, already lowercased and without accents.
     pub fn parse(s: &str) -> Option<Kind> {
         Some(match s {
             "app" | "apps" | "aplicacion" | "aplicaciones" | "programa" | "programas" => Kind::App,

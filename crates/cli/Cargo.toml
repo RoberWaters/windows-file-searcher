@@ -1,6 +1,6 @@
 [package]
 name = "buscador-cli"
-description = "Línea de comandos: indexa, busca y mide"
+description = "Command line: indexes, searches and measures"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,8 +18,8 @@ buscador-core = { path = "../core" }
 
 [target.'cfg(windows)'.dependencies]
 buscador-win = { path = "../win" }
-# Solo para contrastar el lector propio con otra implementación.
+# Only to cross-check our own reader against another implementation.
 ntfs-reader = { version = "0.6", optional = true }
 
 [features]
-contraste = ["dep:ntfs-reader"]
+crosscheck = ["dep:ntfs-reader"]

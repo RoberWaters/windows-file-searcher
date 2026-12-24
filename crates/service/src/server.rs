@@ -1,4 +1,4 @@
-//! Atiende las búsquedas de un usuario autorizado.
+//! Handles the searches of an authorized user.
 
 use crate::log::Log;
 use crate::volume::Volume;
@@ -16,17 +16,17 @@ use std::time::Instant;
 
 pub type Volumes = RwLock<Vec<Arc<Volume>>>;
 
-/// Atiende conexiones hasta que se active `stop`.
+/// Handles connections until `stop` is set.
 pub fn serve(mut listener: Listener, volumes: &Arc<Volumes>, stop: &Arc<Event>, log: &Arc<Log>) {
     while !stop.is_set() {
         match listener.accept(stop) {
             Ok(c) => {
                 let (volumes, stop, log2) = (volumes.clone(), stop.clone(), log.clone());
                 let spawned = std::thread::Builder::new()
-                    .name("cliente".into())
+                    .name("client".into())
                     .spawn(move || converse(&c, &volumes, &stop, &log2));
                 if let Err(e) = spawned {
-                    log.line(&format!("no se pudo atender a un cliente: {e}"));
+                    log.line(&format!("could not serve a client: {e}"));
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => return,
@@ -35,7 +35,7 @@ pub fn serve(mut listener: Listener, volumes: &Arc<Volumes>, stop: &Arc<Event>, 
     }
 }
 
-/// Última petición pendiente. Una nueva sustituye a la que aún no ha empezado.
+/// Latest pending request. A new one replaces the one that has not started yet.
 #[derive(Default)]
 struct Inbox {
     slot: Mutex<Slot>,
@@ -50,13 +50,13 @@ struct Slot {
 }
 
 fn converse(c: &Connection, volumes: &Volumes, stop: &Event, log: &Log) {
-    // Windows solo identifica al cliente después de leer algo suyo.
+    // Windows only identifies the client after reading something from it.
     let Ok(first) = c.read_frame(MAX_REQUEST, stop, None) else {
         return;
     };
     let token = match c.client_token() {
         Ok(t) => t,
-        Err(e) => return log.line(&format!("cliente sin identificar: {e}")),
+        Err(e) => return log.line(&format!("unidentified client: {e}")),
     };
     let (inbox, cancel) = (Inbox::default(), Cancel::default());
     std::thread::scope(|scope| {
@@ -69,14 +69,14 @@ fn converse(c: &Connection, volumes: &Volumes, stop: &Event, log: &Log) {
                 if let Some(answer) = session.answer(request, ticket, volumes, &cancel)
                     && c.write(&answer.encode(), stop).is_err()
                 {
-                    // Libera también al hilo que está leyendo.
+                    // Also frees the thread that is reading.
                     c.disconnect();
                     break;
                 }
             }
         });
         let mut frame = Ok(first);
-        // Un mensaje incorrecto cierra la conexión.
+        // An invalid message closes the connection.
         while let Ok(Ok(request)) = frame.map(|f| Request::decode(&f)) {
             inbox.put(request, &cancel);
             frame = c.read_frame(MAX_REQUEST, stop, None);
@@ -90,7 +90,7 @@ impl Inbox {
     fn put(&self, r: Request, cancel: &Cancel) {
         let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         match r {
-            // Interrumpe también la búsqueda que estuviera en marcha.
+            // Also interrupts the search that may be in progress.
             Request::Search { .. } => s.search = Some((cancel.begin(), r)),
             Request::Status { .. } => s.status = Some(r),
         }
@@ -119,7 +119,7 @@ impl Inbox {
     }
 }
 
-/// Lo que este usuario puede ver, calculado una vez y reutilizado.
+/// What this user can see, computed once and reused.
 struct Session {
     token: Token,
     seen: HashMap<u64, Seen>,
@@ -141,7 +141,7 @@ impl Session {
         cancel: &Cancel,
     ) -> Option<Response> {
         let volumes = volumes.read().unwrap_or_else(|e| e.into_inner()).clone();
-        // Las unidades retiradas dejan de ocupar memoria.
+        // Removed drives stop taking up memory.
         self.seen.retain(|k, _| volumes.iter().any(|v| v.id == *k));
         match request {
             Request::Status { id } => {
@@ -191,7 +191,7 @@ impl Session {
         let seen = self.seen.entry(v.id).or_default();
         let ix = v.index();
         let has_acls = v.drive.has_acls;
-        // Con el índice bloqueado, la época no puede cambiar por una carpeta.
+        // With the index locked, the epoch cannot change because of a folder.
         let epoch = v.epoch();
         if has_acls && seen.epoch != epoch {
             for (id, sd) in v.securities().iter() {
@@ -232,12 +232,12 @@ mod tests {
     use buscador_win::security::Descriptor;
 
     #[test]
-    fn no_revela_archivos_sin_permiso() {
+    fn does_not_reveal_files_without_permission() {
         let me = Token::current().unwrap().sid().unwrap();
         let sddl = format!("O:SYG:SYD:(A;;FA;;;{me})");
         let v = Arc::new(with_permissions(Descriptor::from_sddl(&sddl).unwrap()));
         let volumes: Arc<Volumes> = Arc::new(RwLock::new(vec![v.clone()]));
-        let name = format!(r"\\.\pipe\Buscador-prueba-servidor-{}", std::process::id());
+        let name = format!(r"\\.\pipe\Buscador-test-server-{}", std::process::id());
         let listener = Listener::named(&name, &me).unwrap();
         let (stop, log) = (Arc::new(Event::new().unwrap()), Arc::new(Log::new(None)));
         std::thread::scope(|s| {
@@ -265,38 +265,34 @@ mod tests {
                 }
                 r => panic!("{r:?}"),
             };
-            // Ni la lista ni el total delatan los otros dos informes.
+            // Neither the list nor the total gives away the other two reports.
             assert_eq!(
-                ask("informe"),
-                (1, vec!["X:\\publica\\informe-mio.txt".to_owned()])
+                ask("report"),
+                (1, vec!["X:\\public\\report-mine.txt".to_owned()])
             );
-            assert_eq!(ask("ajeno"), (0, vec![]));
-            // Los filtros tampoco, ni siquiera por el nombre de la carpeta.
+            assert_eq!(ask("other"), (0, vec![]));
+            // Nor do the filters, not even through the folder name.
             for q in [
                 "ext:txt",
-                "regex:informe",
-                "tamaño:9b",
-                "in:x:\\publica",
+                "regex:report",
+                "size:9b",
+                "in:x:\\public",
                 "*.txt",
             ] {
                 assert_eq!(ask(q).0, 1, "{q}");
             }
-            for q in [
-                "carpeta:privada",
-                "in:x:\\privada",
-                "in:desconocida ext:txt",
-            ] {
+            for q in ["folder:private", "in:x:\\private", "in:unknown ext:txt"] {
                 assert_eq!(ask(q), (0, vec![]), "{q}");
             }
-            // Un cambio de permisos se respeta en la búsqueda siguiente.
+            // A permission change is honored in the next search.
             close_public(&v);
-            assert_eq!(ask("informe"), (0, vec![]));
-            // Varias peticiones seguidas: la última siempre recibe respuesta.
+            assert_eq!(ask("report"), (0, vec![]));
+            // Several requests in a row: the last one always gets a response.
             for id in 0..50 {
                 c.send(&Request::Search {
                     id,
                     limit: 9,
-                    text: "publica".into(),
+                    text: "public".into(),
                 })
                 .unwrap();
             }
@@ -307,11 +303,11 @@ mod tests {
                     r => panic!("{r:?}"),
                 }
             }
-            // Un mensaje incorrecto cierra esa conexión, no el servicio.
+            // An invalid message closes that connection, not the service.
             let bad = Connection::open_unchecked(&name).unwrap();
             bad.write(&[1, 0, 0, 0, 99], &stop).unwrap();
             assert!(bad.read_frame(100, &stop, None).is_err());
-            assert_eq!(ask("publica").0, 1);
+            assert_eq!(ask("public").0, 1);
             stop.set();
         });
     }

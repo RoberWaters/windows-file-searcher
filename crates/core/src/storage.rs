@@ -1,9 +1,9 @@
-//! Copia del índice en disco.
+//! On-disk copy of the index.
 //!
-//! Formato: cabecera, longitudes de cada columna, columnas en bruto y CRC-32 de
-//! todo lo anterior. Solo se admite el orden de bytes little-endian, el único
-//! de Windows. Se escribe en un archivo temporal que después sustituye al
-//! anterior, de modo que un corte nunca deja un índice a medias.
+//! Format: header, lengths of each column, raw columns and CRC-32 of all of the
+//! above. Only little-endian byte order is supported, the only one on Windows. It
+//! is written to a temporary file that then replaces the previous one, so an
+//! interruption never leaves a half-written index.
 
 use crate::index::{Index, NONE};
 use std::fs::File;
@@ -13,17 +13,17 @@ use std::path::Path;
 const MAGIC: &[u8; 8] = b"BUSCIDX\0";
 const VERSION: u32 = 2;
 
-/// Punto del diario de cambios (USN Journal) hasta el que llega un índice.
+/// Point of the change journal (USN Journal) that an index reaches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Checkpoint {
-    /// Número de serie del volumen. Cambia al formatear.
+    /// Volume serial number. Changes on formatting.
     pub serial: u64,
     pub journal: u64,
     pub next_usn: i64,
 }
 
 fn corrupt(what: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("índice dañado: {what}"))
+    io::Error::new(io::ErrorKind::InvalidData, format!("damaged index: {what}"))
 }
 
 struct Out<W> {
@@ -98,9 +98,9 @@ impl<R: Read> In<R> {
 
     fn column<T: bytemuck::Pod>(&mut self, bytes: u64) -> io::Result<Vec<T>> {
         let item = size_of::<T>() as u64;
-        // Comprobar contra el tamaño real evita reservar memoria sin límite.
+        // Checking against the real size avoids unbounded memory allocation.
         if bytes > self.left || !bytes.is_multiple_of(item) {
-            return Err(corrupt("longitud"));
+            return Err(corrupt("length"));
         }
         self.left -= bytes;
         let mut v = vec![T::zeroed(); (bytes / item) as usize];
@@ -120,10 +120,10 @@ pub fn load(path: &Path) -> io::Result<(Index, Checkpoint)> {
     let mut head = [0u8; 12];
     i.fill(&mut head)?;
     if head[..8] != *MAGIC {
-        return Err(corrupt("no es un índice"));
+        return Err(corrupt("not an index"));
     }
     if head[8..] != VERSION.to_le_bytes() {
-        return Err(corrupt("versión distinta"));
+        return Err(corrupt("different version"));
     }
     let mut word = || -> io::Result<u64> {
         let mut b = [0u8; 8];
@@ -140,7 +140,7 @@ pub fn load(path: &Path) -> io::Result<(Index, Checkpoint)> {
         *l = word()?;
     }
     let mut ix = Index {
-        root: String::from_utf8(i.column(lens[0])?).map_err(|_| corrupt("raíz"))?,
+        root: String::from_utf8(i.column(lens[0])?).map_err(|_| corrupt("root"))?,
         off: i.column(lens[1])?,
         pool: i.column(lens[2])?,
         upper: i.column(lens[3])?,
@@ -159,14 +159,14 @@ pub fn load(path: &Path) -> io::Result<(Index, Checkpoint)> {
     let mut b = [0u8; 4];
     i.r.read_exact(&mut b)?;
     if u32::from_le_bytes(b) != crc {
-        return Err(corrupt("suma de comprobación"));
+        return Err(corrupt("checksum"));
     }
     check(&ix)?;
     ix.rebuild_lookup();
     Ok((ix, at))
 }
 
-/// Garantiza que ninguna consulta posterior indexe fuera de rango.
+/// Guarantees that no later query indexes out of range.
 fn check(ix: &Index) -> io::Result<()> {
     let n = ix.parent.len();
     let ordered = |v: &[u32], end: usize| {
@@ -186,12 +186,12 @@ fn check(ix: &Index) -> io::Result<()> {
         && ordered(&ix.off, ix.pool.len())
         && ix.alt_off.len() == ix.alt_ids.len() + 1
         && ordered(&ix.alt_off, ix.alt.len())
-        // El mapa de registros se dimensiona con el mayor de ellos.
+        // The record map is sized by the largest of them.
         && ix.record.iter().all(|r| *r == NONE || *r < 1 << 28);
     if ok {
         Ok(())
     } else {
-        Err(corrupt("columnas incoherentes"))
+        Err(corrupt("inconsistent columns"))
     }
 }
 
@@ -200,7 +200,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn guarda_carga_y_detecta_danos() {
+    fn saves_loads_and_detects_damage() {
         let ix = crate::synthetic::generate(5_000, 1);
         let dir = std::env::temp_dir().join(format!("buscador-test-{}", std::process::id()));
         let path = dir.join("i.bin");
@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(load(&path).unwrap(), (ix, at));
 
         let good = std::fs::read(&path).unwrap();
-        // Un byte alterado en cualquier zona, o un archivo truncado, se rechaza.
+        // A byte altered in any area, or a truncated file, is rejected.
         for k in 0..60 {
             let mut bad = good.clone();
             let p = if k < 30 { k * 4 } else { k * (good.len() / 60) };

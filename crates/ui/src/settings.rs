@@ -1,13 +1,13 @@
-//! Páginas de Configuración de Windows, según la lista de Microsoft:
+//! Windows Settings pages, according to Microsoft's list:
 //! <https://learn.microsoft.com/windows/apps/develop/launch/launch-settings>
 //!
-//! Son las de Windows 10 y 11. Si un equipo no tiene alguna, porque le falta el
-//! dispositivo, Windows abre la página principal.
+//! They are those of Windows 10 and 11. If a computer lacks one, because it lacks
+//! the device, Windows opens the main page.
 
 use crate::files::{Entry, Kind};
 use crate::lang::Lang;
 
-/// Dirección, nombre en español y en inglés, y otras palabras para encontrarla.
+/// Address, name in Spanish and in English, and other words to find it by.
 type Page = (&'static str, &'static str, &'static str, &'static str);
 
 const PAGES: &[Page] = &[
@@ -448,8 +448,8 @@ const PAGES: &[Page] = &[
 
 pub struct Setting {
     pub entry: Entry,
-    /// Otros nombres con los que se encuentra. Incluye el del otro idioma: quien
-    /// tiene Windows en inglés puede buscar «pantalla».
+    /// Other names it is found by. It includes the one in the other language:
+    /// someone with Windows in English can search for "pantalla".
     pub words: Vec<&'static str>,
 }
 

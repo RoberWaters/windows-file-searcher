@@ -1,6 +1,6 @@
-//! Recorrido paralelo para unidades que no son NTFS o sin permisos de lectura
-//! del volumen. Avanza por niveles: cada nivel se lee en paralelo y se añade en
-//! orden, de modo que el resultado es determinista salvo cambios en el disco.
+//! Parallel walk for drives that are not NTFS or without permission to read the
+//! volume. Proceeds level by level: each level is read in parallel and appended
+//! in order, so the result is deterministic barring changes on disk.
 
 use crate::index::{FileState, Index, Meta, NONE, Segment, TooLarge, flags};
 use rayon::prelude::*;
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 pub struct WalkStats {
-    /// Carpetas que no se pudieron leer, normalmente por permisos.
+    /// Folders that could not be read, usually due to permissions.
     pub unreadable: usize,
 }
 
@@ -71,17 +71,17 @@ pub fn walk(root: &Path) -> Result<(Index, WalkStats), TooLarge> {
     ))
 }
 
-/// Cambios pendientes de aplicar con [`Index::sync`].
+/// Changes pending to be applied with [`Index::sync`].
 #[derive(Default)]
 pub struct Update {
     pub changes: Vec<(u32, Option<FileState>)>,
-    /// Desaparecieron carpetas: hay que llamar después a [`Index::prune`].
+    /// Folders disappeared: [`Index::prune`] must be called afterwards.
     pub removed_dirs: bool,
 }
 
-/// Compara una carpeta del disco con el índice, sin modificarlo. `next` es el
-/// primer número de registro libre y avanza con cada entrada nueva. Devuelve
-/// `None` si la carpeta ya no se puede leer.
+/// Compares a folder on disk with the index, without modifying it. `next` is the
+/// first free record number and advances with each new entry. Returns `None` if
+/// the folder can no longer be read.
 pub fn refresh(ix: &Index, dir: &Path, record: u32, next: &mut u32) -> Option<Update> {
     let found = read_dir(dir, record)?;
     let mut known: HashMap<Vec<u8>, u32> = HashMap::new();
@@ -94,7 +94,7 @@ pub fn refresh(ix: &Index, dir: &Path, record: u32, next: &mut u32) -> Option<Up
     let mut level = Vec::new();
     for f in found {
         let old = known.remove(&f.name);
-        // Un archivo sustituido por una carpeta, o al revés, es una entrada nueva.
+        // A file replaced by a folder, or vice versa, is a new entry.
         let old = old.filter(|id| {
             let same = ix.is_dir(*id) == (f.meta.flags & flags::DIR != 0);
             if !same {
@@ -121,7 +121,7 @@ pub fn refresh(ix: &Index, dir: &Path, record: u32, next: &mut u32) -> Option<Up
             }
         }
     }
-    // El contenido de una carpeta nueva puede no generar avisos propios.
+    // The contents of a new folder may not generate notifications of their own.
     while !level.is_empty() {
         let read: Vec<_> = level
             .par_iter()
@@ -156,12 +156,12 @@ impl Found {
 fn read_dir(dir: &Path, parent: u32) -> Option<Vec<Found>> {
     let mut out = Vec::new();
     for e in fs::read_dir(dir).ok()? {
-        // Un error a mitad de la lista no invalida lo ya leído.
+        // An error halfway through the list does not invalidate what was already read.
         let Ok(e) = e else { break };
         let (Ok(kind), Ok(md)) = (e.file_type(), e.metadata()) else {
             continue;
         };
-        // En Windows estos datos ya vienen con el listado: no hay otra lectura.
+        // On Windows this data already comes with the listing: there is no other read.
         let mut f = if md.is_dir() || kind.is_dir() {
             flags::DIR
         } else {
@@ -188,15 +188,15 @@ fn read_dir(dir: &Path, parent: u32) -> Option<Vec<Found>> {
                 mtime,
                 flags: f,
             },
-            // Los enlaces y uniones se indexan, pero no se siguen: evitan
-            // duplicados y ciclos.
+            // Links and junctions are indexed, but not followed: this avoids
+            // duplicates and cycles.
             descend: (kind.is_dir() && !kind.is_symlink()).then(|| e.path()),
         });
     }
     Some(out)
 }
 
-/// Convierte atributos de Windows en marcas del índice.
+/// Converts Windows attributes into index flags.
 pub(crate) fn attribute_flags(a: u32) -> u8 {
     let mut f = 0;
     if a & 0x2 != 0 {
@@ -230,7 +230,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recorre_un_arbol() {
+    fn walks_a_tree() {
         let dir = std::env::temp_dir().join(format!("buscador-walk-{}", std::process::id()));
         fs::create_dir_all(dir.join("Carpeta Ñ/sub")).unwrap();
         fs::write(dir.join("Carpeta Ñ/sub/Archivo.TXT"), b"hola").unwrap();
@@ -244,7 +244,7 @@ mod tests {
         assert_eq!(ix.size(last), 4);
         assert!(ix.is_dir(1) && !ix.is_dir(last));
 
-        // Cambios posteriores: renombrar una carpeta, crear y modificar.
+        // Later changes: rename a folder, create and modify.
         let mut ix = ix;
         fs::rename(dir.join("Carpeta Ñ/sub"), dir.join("Carpeta Ñ/otra")).unwrap();
         fs::write(dir.join("Carpeta Ñ/nuevo.txt"), b"12").unwrap();

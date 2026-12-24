@@ -1,5 +1,5 @@
-//! Filtros de la búsqueda: `ext:`, `tipo:`, `carpeta:`, `tamaño:`, `fecha:` y
-//! `regex:`, también con sus nombres en inglés.
+//! Search filters: `ext:`, `type:`, `folder:`, `size:`, `date:` and `regex:`, also
+//! with their Spanish names.
 
 use crate::index::{Index, NONE, flags};
 use crate::kinds::Kind;
@@ -9,12 +9,12 @@ use regex::bytes::{Regex, RegexBuilder};
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Fecha actual y conversión de los días locales a segundos desde 1970.
+/// Current date and conversion of local days to seconds since 1970.
 #[derive(Clone, Copy)]
 pub struct Calendar {
-    /// Hoy, en días desde 1970; ver [`day_number`].
+    /// Today, in days since 1970; see [`day_number`].
     pub today: i64,
-    /// Instante en que empieza un día en la hora local.
+    /// Instant at which a day starts in local time.
     pub start: fn(i64) -> i64,
 }
 
@@ -27,9 +27,9 @@ impl Calendar {
     }
 }
 
-/// Días desde 1970 hasta una fecha del calendario gregoriano.
+/// Days from 1970 to a date of the Gregorian calendar.
 pub fn day_number(year: i64, month: i64, day: i64) -> i64 {
-    // El año empieza en marzo: así el día bisiesto queda al final.
+    // The year starts in March: that way the leap day falls at the end.
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let in_era = y.rem_euclid(400);
@@ -37,7 +37,7 @@ pub fn day_number(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + in_era * 365 + in_era / 4 - in_era / 100 + in_year - 719_468
 }
 
-/// Inversa de [`day_number`]: año, mes y día.
+/// Inverse of [`day_number`]: year, month and day.
 pub fn date_of(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -53,8 +53,8 @@ pub fn date_of(days: i64) -> (i64, i64, i64) {
     )
 }
 
-/// Carpetas que el Explorador muestra traducidas. En el disco suelen llamarse en
-/// inglés, así que `carpeta:descargas` debe encontrar también `Downloads`.
+/// Folders that Explorer shows translated. On disk they are usually named in
+/// English, so `carpeta:descargas` must also find `Downloads`.
 const TRANSLATED: [(&str, &str); 7] = [
     ("descargas", "downloads"),
     ("documentos", "documents"),
@@ -65,37 +65,37 @@ const TRANSLATED: [(&str, &str); 7] = [
     ("archivos de programa", "program files"),
 ];
 
-/// Veces que puede repetirse un filtro que gasta memoria del servicio.
+/// Times a filter that uses up service memory can be repeated.
 const REPEATS: usize = 4;
 
 #[derive(Default, Debug)]
 pub struct Filter {
-    /// Terminaciones admitidas, con el punto. Vacía: cualquiera.
+    /// Accepted endings, with the dot. Empty: any.
     extensions: Vec<Vec<u8>>,
-    /// Igual, por `tipo:`; las carpetas van aparte porque no tienen extensión.
+    /// The same, for `type:`; folders go apart because they have no extension.
     types: Vec<Vec<u8>>,
     folders_too: bool,
     apps: bool,
     size: Option<RangeInclusive<u64>>,
     date: Option<RangeInclusive<i64>>,
-    /// Carpetas que deben contener el archivo, a cualquier nivel.
+    /// Folders that must contain the file, at any level.
     inside: Vec<Vec<u8>>,
     pattern: Vec<Regex>,
-    /// Lo que debe decir el archivo por dentro. No lo comprueba este índice, que
-    /// solo tiene nombres.
+    /// What the file must say inside. This index does not check it, since it only
+    /// has names.
     content: Vec<String>,
-    /// Hay un valor que no se entiende: no coincide nada.
+    /// There is a value that is not understood: nothing matches.
     invalid: bool,
     any: bool,
 }
 
 impl Filter {
-    /// Hay un valor que no se entiende.
+    /// There is a value that is not understood.
     pub fn is_invalid(&self) -> bool {
         self.invalid
     }
 
-    /// Pide aplicaciones, y nada que una aplicación no pueda cumplir.
+    /// Asks for applications, and nothing that an application cannot satisfy.
     pub fn is_apps(&self) -> bool {
         self.apps
             && self.extensions.is_empty()
@@ -106,18 +106,18 @@ impl Filter {
             && self.content.is_empty()
     }
 
-    /// Textos pedidos con `contenido:`. Cada uno es una palabra o una frase.
+    /// Texts requested with `content:`. Each one is a word or a phrase.
     pub fn content(&self) -> &[String] {
         &self.content
     }
 
-    /// Indica si no filtra nada.
+    /// Tells whether it filters nothing.
     pub fn is_empty(&self) -> bool {
         !self.any
     }
 
-    /// Añade una condición como `ext:pdf`. Devuelve `false` si no es un filtro y
-    /// debe buscarse como texto.
+    /// Adds a condition such as `ext:pdf`. Returns `false` if it is not a filter and
+    /// must be searched as text.
     pub(crate) fn add(&mut self, name: &str, value: &str, calendar: &Calendar) -> bool {
         let name = text::fold_str(name);
         let folded = text::fold_str(value);
@@ -140,7 +140,7 @@ impl Filter {
                 | b"contenido"
                 | b"content"
         );
-        // Mientras se escribe el valor, no filtra todavía.
+        // While the value is being typed, it does not filter yet.
         if !known || value.is_empty() {
             return known;
         }
@@ -194,12 +194,12 @@ impl Filter {
         true
     }
 
-    /// Prepara el filtro para un índice.
+    /// Prepares the filter for an index.
     pub(crate) fn bind<'a>(&'a self, ix: &'a Index) -> Bound<'a> {
         Bound {
             f: self,
             ix,
-            // Cada hilo usa su copia: compartida, se estorban al pedir memoria.
+            // Each thread uses its copy: shared, they get in each other's way allocating.
             patterns: (0..rayon::current_num_threads() + 1)
                 .take(if self.pattern.is_empty() {
                     0
@@ -223,8 +223,8 @@ impl Filter {
     }
 }
 
-/// Las expresiones de `regex` tardan un tiempo proporcional al texto. Se limita
-/// además su tamaño, porque las escribe un usuario y las ejecuta el servicio.
+/// `regex` expressions take time proportional to the text. Their size is also
+/// limited, because a user writes them and the service runs them.
 fn pattern(s: &str) -> Option<Regex> {
     RegexBuilder::new(s)
         .case_insensitive(true)
@@ -245,11 +245,11 @@ pub(crate) struct Bound<'a> {
 struct Inside<'a> {
     name: &'a [u8],
     finder: Finder<'a>,
-    /// Nombre de la misma carpeta de Windows en el otro idioma.
+    /// Name of the same Windows folder in the other language.
     other: Option<&'static [u8]>,
-    /// Es una ruta y no el nombre de una carpeta.
+    /// It is a path and not the name of a folder.
     whole: bool,
-    /// Carpetas ya comprobadas, por registro: 1 dentro, 2 fuera.
+    /// Folders already checked, by record: 1 inside, 2 outside.
     known: Vec<AtomicU8>,
 }
 
@@ -263,7 +263,7 @@ impl Bound<'_> {
             return false;
         }
         let dir = ix.is_dir(id);
-        // Primero lo que no necesita leer el nombre.
+        // First, what does not need reading the name.
         f.size
             .as_ref()
             .is_none_or(|r| !dir && r.contains(&ix.size(id)))
@@ -277,8 +277,8 @@ impl Bound<'_> {
                 || !dir && has_type(ix.folded(id), &f.types))
             && self.inside.iter().all(|i| i.contains(ix, id))
             && (f.pattern.is_empty() || {
-                // Las mayúsculas dan igual, así que solo hace falta el nombre
-                // original si tiene acentos.
+                // Case does not matter, so the original name is only needed if it has
+                // accents.
                 let mut name = Vec::new();
                 let name = if ix.flags(id) & flags::ALT == 0 {
                     ix.folded(id)
@@ -293,14 +293,14 @@ impl Bound<'_> {
     }
 }
 
-/// Un nombre como «.gitignore» no es una extensión.
+/// A name such as ".gitignore" is not an extension.
 fn ends(name: &[u8], list: &[Vec<u8>]) -> bool {
     list.iter()
         .any(|e| name.len() > e.len() && name.ends_with(e))
 }
 
-/// Como [`ends`], para listas largas de extensiones cortas: casi todos los
-/// nombres se descartan al buscar el punto.
+/// Like [`ends`], for long lists of short extensions: almost all names are
+/// discarded when looking for the dot.
 fn has_type(name: &[u8], list: &[Vec<u8>]) -> bool {
     const LONGEST: usize = 11;
     let tail = &name[name.len().saturating_sub(LONGEST)..];
@@ -310,7 +310,7 @@ fn has_type(name: &[u8], list: &[Vec<u8>]) -> bool {
     }
 }
 
-/// Vale también a medio escribir, desde tres letras.
+/// Also works half-typed, from three letters.
 fn other_language(name: &[u8]) -> Option<&'static [u8]> {
     if name.len() < 3 {
         return None;
@@ -371,7 +371,7 @@ impl Inside<'_> {
     }
 }
 
-/// `>10mb`, `<1gb`, `1mb..5mb` o `10mb` (desde ese tamaño).
+/// `>10mb`, `<1gb`, `1mb..5mb` or `10mb` (from that size up).
 fn sizes(s: &str) -> Option<RangeInclusive<u64>> {
     match s {
         "vacio" | "empty" => return Some(0..=0),
@@ -391,7 +391,7 @@ fn sizes(s: &str) -> Option<RangeInclusive<u64>> {
     })
 }
 
-/// Separa el comparador inicial.
+/// Splits off the leading comparison operator.
 fn compare(s: &str) -> (&'static str, &str) {
     for op in [">=", "<=", ">", "<", "="] {
         if let Some(v) = s.strip_prefix(op) {
@@ -418,7 +418,7 @@ fn bytes(s: &str) -> Option<u64> {
     Some((n * (1u64 << scale) as f64) as u64)
 }
 
-/// `hoy`, `semana`, `2024`, `2024-05`, `>=2024-05-10`, `2023..2024`…
+/// `today`, `week`, `2024`, `2024-05`, `>=2024-05-10`, `2023..2024`…
 fn dates(s: &str, c: &Calendar) -> Option<RangeInclusive<i64>> {
     let from = |day: i64| (c.start)(day);
     let last = |days: i64| Some(from(c.today - days)..=i64::MAX);
@@ -444,14 +444,14 @@ fn dates(s: &str, c: &Calendar) -> Option<RangeInclusive<i64>> {
     })
 }
 
-/// Primer día de un año, mes o fecha, y el siguiente al último.
+/// First day of a year, month or date, and the day after the last one.
 fn period(s: &str) -> Option<(i64, i64)> {
     let mut parts = Vec::new();
     for p in s.split(['-', '/', '.']) {
-        // Sin límite, un número enorme desbordaría las cuentas.
+        // Without a limit, a huge number would overflow the arithmetic.
         parts.push(p.parse::<u16>().ok().map(i64::from)?);
     }
-    // 10/05/2024: el orden habitual en español.
+    // 10/05/2024: the usual order in Spanish.
     if let [d, m, y] = parts[..]
         && y >= 1000
     {
@@ -483,7 +483,7 @@ mod tests {
     const NOW: i64 = 1_715_774_400;
 
     #[test]
-    fn convierte_fechas_en_los_dos_sentidos() {
+    fn converts_dates_both_ways() {
         assert_eq!(day_number(1970, 1, 1), 0);
         assert_eq!(day_number(2024, 2, 29), 19_782);
         for d in (-800_000..800_000).step_by(37) {
@@ -493,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn reconoce_los_tipos_por_su_extension() {
+    fn recognizes_kinds_by_extension() {
         let all: Vec<Vec<u8>> = [Kind::App, Kind::Document]
             .iter()
             .flat_map(|k| k.extensions().map(|e| format!(".{e}").into_bytes()))
@@ -518,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn entiende_tamanos() {
+    fn understands_sizes() {
         assert_eq!(sizes(">1kb"), Some(1025..=u64::MAX));
         assert_eq!(sizes("<1,5k"), Some(0..=1535));
         assert_eq!(sizes("1mb..2mb"), Some(1 << 20..=2 << 20));
@@ -531,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn entiende_fechas() {
+    fn understands_dates() {
         let c = Calendar::utc(NOW);
         let at = |y, m, d| day_number(y, m, d) * 86_400;
         let is = |s: &str| dates(s, &c);

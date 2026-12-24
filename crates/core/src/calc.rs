@@ -1,10 +1,10 @@
-//! Calculadora del buscador: «12*3,5», «(2+3)^2», «15% * 80».
+//! The search box calculator: "12*3,5", "(2+3)^2", "15% * 80".
 
-/// Anidamiento máximo. Evita agotar la pila con miles de paréntesis.
+/// Maximum nesting. Prevents exhausting the stack with thousands of parentheses.
 const DEPTH: u32 = 64;
 
-/// Resultado de una operación, o `None` si el texto no lo es. Un número suelto
-/// no cuenta: quien lo escribe busca un archivo.
+/// Result of an operation, or `None` if the text is not one. A lone number does
+/// not count: whoever types it is looking for a file.
 pub fn evaluate(text: &str) -> Option<f64> {
     let mut p = Parser {
         rest: text.trim().trim_end_matches('=').as_bytes(),
@@ -16,7 +16,7 @@ pub fn evaluate(text: &str) -> Option<f64> {
     (p.rest.is_empty() && p.operations > 0 && v.is_finite()).then_some(v)
 }
 
-/// Escribe un resultado sin los decimales sobrantes de la coma flotante.
+/// Writes a result without the spare floating-point decimals.
 pub fn format(v: f64, comma: bool) -> String {
     let v = if v == 0.0 { 0.0 } else { v };
     if v != 0.0 && !(1e-6..1e15).contains(&v.abs()) {
@@ -136,7 +136,7 @@ impl Parser<'_> {
             .count();
         let (number, rest) = self.rest.split_at(n);
         self.rest = rest;
-        // Se admite coma o punto decimal; con dos separadores, no es un número.
+        // A decimal comma or point is accepted; with two separators, it is not a number.
         std::str::from_utf8(number)
             .ok()?
             .replace(',', ".")
@@ -150,7 +150,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn calcula() {
+    fn calculates() {
         for (text, expected) in [
             ("2+3*4", "14"),
             ("(2+3)*4 =", "20"),
@@ -171,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn no_confunde_nombres_con_operaciones() {
+    fn does_not_mistake_names_for_operations() {
         for text in [
             "",
             "2024",

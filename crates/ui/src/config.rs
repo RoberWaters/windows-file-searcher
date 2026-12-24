@@ -1,84 +1,182 @@
-//! Ajustes del usuario, en `%LOCALAPPDATA%\Buscador\ajustes.txt`.
+//! The user's settings, in `%LOCALAPPDATA%\Buscador\settings.txt`.
 //!
-//! Una línea por ajuste, `nombre = valor`. El archivo es opcional, y lo que no se
-//! entiende se ignora: un error al escribirlo no debe impedir buscar.
+//! One `name = value` per line. The file is optional, and whatever is not
+//! understood is ignored: a typo must not prevent searching.
 
 use crate::lang::Lang;
 use buscador_win::desktop::{Shortcut, spanish};
+use std::io;
 use std::path::PathBuf;
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Config {
     pub shortcut: Shortcut,
-    /// `None`: como Windows.
+    /// `None`: like Windows.
     pub dark: Option<bool>,
-    pub lang: Lang,
-    /// Usar Win+S en lugar de la búsqueda de Windows.
+    /// `None`: like Windows.
+    pub language: Option<Lang>,
+    /// Use Win+S instead of Windows Search.
     pub win_s: bool,
-    /// Recordar lo que se abre, para mostrarlo antes.
+    /// Remember what is opened, to show it sooner.
     pub history: bool,
-    /// Buscar también dentro de los documentos, que guarda una copia de su texto.
+    /// Search inside documents too, which keeps a copy of their text.
     pub content: bool,
-    /// Carpetas que leer además de las personales.
+    /// Folders to read besides the personal ones.
     pub folders: Vec<PathBuf>,
+    /// Open with a single click instead of two.
+    pub one_click: bool,
+    /// Show a preview when a file is clicked.
+    pub preview: bool,
 }
 
-const ALT_SPACE: Shortcut = Shortcut {
-    alt: true,
-    ctrl: false,
-    shift: false,
-    win: false,
-    key: 0x20,
-};
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            shortcut: Shortcut {
+                alt: true,
+                ctrl: false,
+                shift: false,
+                win: false,
+                key: 0x20,
+            },
+            dark: None,
+            language: None,
+            win_s: false,
+            history: true,
+            content: false,
+            folders: Vec::new(),
+            one_click: false,
+            preview: true,
+        }
+    }
+}
 
-/// Archivo propio de este usuario.
+/// A file of this user.
 pub fn path(name: &str) -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")?;
     Some(PathBuf::from(base).join("Buscador").join(name))
 }
 
+const FILE: &str = "settings.txt";
+
+fn read() -> String {
+    path(FILE)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default()
+}
+
 pub fn load() -> Config {
-    let text = path("ajustes.txt").and_then(|p| std::fs::read_to_string(p).ok());
-    parse(&text.unwrap_or_default(), spanish())
+    Config::parse(&read())
 }
 
-fn parse(text: &str, spanish: bool) -> Config {
-    let mut c = Config {
-        shortcut: ALT_SPACE,
-        dark: None,
-        lang: if spanish { Lang::Es } else { Lang::En },
-        win_s: false,
-        history: true,
-        content: false,
-        folders: Vec::new(),
-    };
-    for line in text.trim_start_matches('\u{FEFF}').lines() {
-        let Some((name, value)) = line.split_once('=') else {
-            continue;
-        };
-        let written = value.trim();
-        let value = written.to_lowercase();
-        match (name.trim().to_lowercase().as_str(), value.as_str()) {
-            ("atajo", v) => c.shortcut = shortcut(v).unwrap_or(c.shortcut),
-            ("tema", "claro") => c.dark = Some(false),
-            ("tema", "oscuro") => c.dark = Some(true),
-            ("idioma", "es" | "español") => c.lang = Lang::Es,
-            ("idioma", "en" | "inglés") => c.lang = Lang::En,
-            ("win_s", "si" | "sí") => c.win_s = true,
-            ("historial", "no") => c.history = false,
-            ("contenido", "si" | "sí" | "yes") => c.content = true,
-            ("contenido_carpetas", _) => c.folders = folders(written),
-            _ => {}
-        }
+/// Replaces a file in one step, so that an interruption cannot leave it half
+/// written.
+pub fn write(name: &str, text: &str) -> io::Result<()> {
+    let path = path(name).ok_or(io::ErrorKind::NotFound)?;
+    let new = path.with_extension("new");
+    path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+    std::fs::write(&new, text)?;
+    std::fs::rename(new, path)
+}
+
+const NAMES: [&str; 9] = [
+    "shortcut",
+    "theme",
+    "language",
+    "win_s",
+    "history",
+    "content",
+    "content_folders",
+    "open_with",
+    "preview",
+];
+
+fn split(line: &str) -> Option<(String, &str)> {
+    let (name, value) = line.trim_start_matches('\u{FEFF}').split_once('=')?;
+    Some((name.trim().to_lowercase(), value.trim()))
+}
+
+impl Config {
+    pub fn lang(&self) -> Lang {
+        let system = || if spanish() { Lang::Es } else { Lang::En };
+        self.language.unwrap_or_else(system)
     }
-    c
+
+    pub fn save(&self) -> io::Result<()> {
+        write(FILE, &self.text(&read()))
+    }
+
+    fn parse(text: &str) -> Self {
+        let mut c = Config::default();
+        for (name, written) in text.lines().filter_map(split) {
+            let value = written.to_lowercase();
+            let switch = |on: &mut bool| match value.as_str() {
+                "yes" => *on = true,
+                "no" => *on = false,
+                _ => {}
+            };
+            match (name.as_str(), value.as_str()) {
+                ("shortcut", v) => c.shortcut = shortcut(v).unwrap_or(c.shortcut),
+                ("theme", "light") => c.dark = Some(false),
+                ("theme", "dark") => c.dark = Some(true),
+                ("language", "es") => c.language = Some(Lang::Es),
+                ("language", "en") => c.language = Some(Lang::En),
+                ("win_s", _) => switch(&mut c.win_s),
+                ("history", _) => switch(&mut c.history),
+                ("content", _) => switch(&mut c.content),
+                ("content_folders", _) => c.folders = folders(written),
+                ("open_with", "1 click") => c.one_click = true,
+                ("open_with", "2 clicks") => c.one_click = false,
+                ("preview", _) => switch(&mut c.preview),
+                _ => {}
+            }
+        }
+        c
+    }
+
+    /// The new text of the file. It only has what differs from the defaults, after
+    /// the comments and anything unknown that was in `old`.
+    fn text(&self, old: &str) -> String {
+        let ours = |l: &str| split(l).is_some_and(|(n, _)| NAMES.contains(&n.as_str()));
+        let mut out: Vec<String> = old.lines().filter(|l| !ours(l)).map(Into::into).collect();
+        let usual = Config::default();
+        let mut add = |name: &str, value: String| out.push(format!("{name} = {value}"));
+        let yes = |on: bool| if on { "yes" } else { "no" }.to_owned();
+        if self.shortcut != usual.shortcut {
+            add("shortcut", shortcut_text(self.shortcut));
+        }
+        if let Some(dark) = self.dark {
+            add("theme", if dark { "dark" } else { "light" }.into());
+        }
+        if let Some(l) = self.language {
+            add("language", if l == Lang::Es { "es" } else { "en" }.into());
+        }
+        for (name, now, before) in [
+            ("win_s", self.win_s, usual.win_s),
+            ("history", self.history, usual.history),
+            ("content", self.content, usual.content),
+            ("preview", self.preview, usual.preview),
+        ] {
+            if now != before {
+                add(name, yes(now));
+            }
+        }
+        if !self.folders.is_empty() {
+            let all: Vec<_> = self.folders.iter().filter_map(|p| p.to_str()).collect();
+            add("content_folders", all.join("; "));
+        }
+        if self.one_click {
+            add("open_with", "1 click".into());
+        }
+        out.iter().map(|l| format!("{l}\n")).collect()
+    }
 }
 
-/// Rutas completas separadas por punto y coma.
+/// Full paths separated by semicolons.
 fn folders(text: &str) -> Vec<PathBuf> {
     text.split(';')
         .map(|p| p.trim().trim_matches('"'))
-        // «C:» sería la carpeta actual de ese disco, y no su raíz.
+        // "C:" would be the current folder of that drive, and not its root.
         .map(|p| match p.strip_suffix('\\').unwrap_or(p) {
             d if d.ends_with(':') => PathBuf::from(format!("{d}\\")),
             p => PathBuf::from(p),
@@ -87,8 +185,7 @@ fn folders(text: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Interpreta «ctrl+mayús+f». Exige Alt, Ctrl o Win: sin ellos, la tecla dejaría
-/// de servir para escribir.
+/// Understands "ctrl+shift+f".
 fn shortcut(text: &str) -> Option<Shortcut> {
     let mut s = Shortcut {
         alt: false,
@@ -100,10 +197,10 @@ fn shortcut(text: &str) -> Option<Shortcut> {
     for part in text.split('+').map(str::trim) {
         match part {
             "alt" => s.alt = true,
-            "ctrl" | "control" => s.ctrl = true,
-            "mayús" | "mayus" | "shift" => s.shift = true,
+            "ctrl" => s.ctrl = true,
+            "shift" => s.shift = true,
             "win" => s.win = true,
-            "espacio" | "space" => s.key = 0x20,
+            "space" => s.key = 0x20,
             _ => {
                 let mut c = part.chars();
                 match (c.next()?, c.as_str()) {
@@ -117,7 +214,34 @@ fn shortcut(text: &str) -> Option<Shortcut> {
             }
         }
     }
-    (s.key != 0 && (s.alt || s.ctrl || s.win)).then_some(s)
+    is_usable(s).then_some(s)
+}
+
+/// It needs Alt, Ctrl or Win: without them, the key could no longer be typed.
+pub fn is_usable(s: Shortcut) -> bool {
+    key_name(s.key).is_some() && (s.alt || s.ctrl || s.win)
+}
+
+fn key_name(key: u16) -> Option<String> {
+    Some(match key {
+        0x20 => "space".into(),
+        0x30..=0x39 | 0x41..=0x5A => char::from(key as u8).to_ascii_lowercase().into(),
+        0x70..=0x87 => format!("f{}", key - 0x6F),
+        _ => return None,
+    })
+}
+
+/// The opposite of [`shortcut`].
+pub fn shortcut_text(s: Shortcut) -> String {
+    let parts = [
+        (s.win, "win"),
+        (s.ctrl, "ctrl"),
+        (s.alt, "alt"),
+        (s.shift, "shift"),
+    ];
+    let mut out: Vec<String> = parts.iter().filter(|p| p.0).map(|p| p.1.into()).collect();
+    out.extend(key_name(s.key));
+    out.join("+")
 }
 
 #[cfg(test)]
@@ -125,26 +249,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lee_los_ajustes_e_ignora_los_errores() {
-        let c = parse(
-            "\u{FEFF}Atajo = Ctrl+Mayús+F5\ntema=oscuro\n# nota\nidioma = klingon\nwin_s = sí\nhistorial = no",
-            true,
+    fn reads_settings_and_ignores_mistakes() {
+        let c = Config::parse(
+            "\u{FEFF}Shortcut = Ctrl+Shift+F5\ntheme=dark\n# note\nlanguage = klingon\n\
+             win_s = yes\nhistory = no\npreview = maybe\nopen_with = 1 click",
         );
         let s = c.shortcut;
-        assert_eq!((s.ctrl, s.shift, s.alt, s.key), (true, true, false, 0x74));
-        assert_eq!((c.dark, c.lang, c.win_s), (Some(true), Lang::Es, true));
-        assert!(!c.history && parse("", true).history);
-        // Leer los documentos hay que pedirlo.
+        assert_eq!((s.ctrl, s.shift, s.alt, s.win), (true, true, false, false));
+        assert_eq!(s.key, 0x74);
+        assert_eq!((c.dark, c.language, c.win_s), (Some(true), None, true));
+        assert!(!c.history && c.preview && c.one_click);
+        // Reading documents has to be asked for.
         assert!(!c.content);
-        let c = parse(
-            "contenido = Sí\ncontenido_carpetas = C:\\Trabajo\\; \"D:\\Mis Cosas\" ;e:;nada;",
-            true,
+        let c = Config::parse(
+            "content = Yes\ncontent_folders = C:\\Work\\; \"D:\\My Things\" ;e:;nothing;",
         );
-        let expected = [r"C:\Trabajo", r"D:\Mis Cosas", r"e:\"].map(PathBuf::from);
+        let expected = [r"C:\Work", r"D:\My Things", r"e:\"].map(PathBuf::from);
         assert_eq!((c.content, &c.folders[..]), (true, &expected[..]));
-        for bad in ["f", "mayús+a", "alt", "alt+f99", "alt+ñ", "", "alt++"] {
-            let c = parse(&format!("atajo = {bad}"), false);
-            assert_eq!(c.shortcut, ALT_SPACE, "{bad}");
+        for bad in ["shortcut = f", "shortcut = shift+a", "shortcut = ctrl+", ""] {
+            assert_eq!(Config::parse(bad), Config::default(), "{bad}");
         }
+    }
+
+    #[test]
+    fn what_is_saved_can_be_read_back() {
+        assert_eq!(Config::default().text(""), "");
+        let c = Config {
+            shortcut: shortcut("win+ctrl+alt+shift+9").unwrap(),
+            dark: Some(false),
+            language: Some(Lang::Es),
+            win_s: true,
+            history: false,
+            content: true,
+            folders: vec![r"C:\Año".into(), r"D:\".into()],
+            one_click: true,
+            preview: false,
+        };
+        let text = c.text("# mine\r\nTheme = dark\r\nfuture = 3\r\n");
+        assert!(text.starts_with("# mine\nfuture = 3\nshortcut = win+ctrl+alt+shift+9\n"));
+        assert_eq!(text.matches("theme").count(), 1);
+        assert_eq!(Config::parse(&text), c);
+        // Back to the defaults, only what is not ours is left.
+        assert_eq!(Config::default().text(&text), "# mine\nfuture = 3\n");
     }
 }

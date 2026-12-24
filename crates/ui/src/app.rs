@@ -1,5 +1,5 @@
-//! Estado de la ventana y respuesta al teclado. No dibuja ni toca Windows: lo que
-//! hay que hacer fuera se devuelve como [`Action`].
+//! Window state and response to the keyboard. It neither draws nor touches Windows:
+//! what has to be done outside is returned as an [`Action`].
 
 use crate::catalog::Catalog;
 use crate::field::{Field, Step};
@@ -10,27 +10,36 @@ use buscador_core::filter::Calendar;
 use buscador_core::protocol::Item;
 use buscador_core::{Query, calc, text};
 use buscador_win::desktop::Key;
+use buscador_win::shell::Pixels;
 use std::path::{Path, PathBuf};
 
-/// Resultados que se piden al servicio.
+/// Results requested from the service.
 pub const LIMIT: u16 = 100;
-/// Los primeros se muestran por relevancia, sin agrupar por tipo.
+/// The first ones are shown by relevance, not grouped by type.
 const BEST: usize = 5;
-/// Los encontrados por su contenido que acompañan a los demás.
+/// Those found by their content that go along with the rest.
 const INSIDE: usize = 5;
 
-// Medidas en unidades independientes de la escala.
+// Measurements in scale-independent units.
 pub const WIDTH: f32 = 720.0;
 pub const BAR: f32 = 64.0;
 pub const FOOT: f32 = 38.0;
 pub const LIST: f32 = 412.0;
 pub const PAD: f32 = 8.0;
+/// Width of the list next to a preview.
+pub const NARROW: f32 = 300.0;
+/// Below a preview, what is known about the file.
+pub const INFO: f32 = 62.0;
+/// Size of the buttons that turn the pages, which are at the right end.
+pub const PAGER: f32 = 28.0;
+/// Between those buttons.
+pub const PAGER_GAP: f32 = 64.0;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Row {
     Header(&'static str),
     Entry(Entry),
-    /// Resultado de la calculadora.
+    /// Calculator result.
     Sum(String),
     Note(&'static str),
 }
@@ -49,8 +58,14 @@ pub enum Action {
     Reveal(PathBuf),
     Copy(String),
     Paste,
-    /// Guardar lo que se ha usado.
+    /// Save what has been used.
     Remember,
+    /// Read what the preview shows of a file. Pages start at zero.
+    Preview {
+        id: u32,
+        path: PathBuf,
+        page: u32,
+    },
     Hide,
 }
 
@@ -61,14 +76,46 @@ pub enum Service {
     Offline,
 }
 
-/// Búsqueda dentro de los archivos.
+/// Search inside files.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Content {
-    /// No se ha activado.
+    /// It has not been turned on.
     Off,
-    /// Faltan documentos por leer.
+    /// There are documents left to read.
     Reading,
     Ready,
+}
+
+/// What the preview has of a file.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Glance {
+    Loading,
+    Text(String),
+    /// With the number of pages, which is 1 unless it is a document.
+    Picture(Pixels, u32),
+    /// It has nothing to show.
+    Nothing,
+}
+
+pub struct Preview {
+    pub entry: Entry,
+    pub glance: Glance,
+    /// It changes with `glance`.
+    pub version: u32,
+    pub page: u32,
+    pub scroll: f32,
+    id: u32,
+    /// The page that was asked for has not arrived yet.
+    turning: bool,
+}
+
+impl Preview {
+    pub fn pages(&self) -> u32 {
+        match self.glance {
+            Glance::Picture(_, n) => n,
+            _ => 1,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -81,11 +128,11 @@ struct Past {
 pub struct App {
     pub lang: Lang,
     pub field: Field,
-    /// Carpeta en la que se navega. Sin ella, se busca en todo el equipo.
+    /// Folder being browsed. Without it, the whole computer is searched.
     pub place: Option<Entry>,
     past: Vec<Past>,
     pub rows: Vec<Row>,
-    /// Fila elegida; solo es válida si se puede elegir.
+    /// Selected row; only valid if it can be selected.
     pub selected: usize,
     pub hover: Option<usize>,
     pub scroll: f32,
@@ -96,28 +143,34 @@ pub struct App {
     listing: Vec<Entry>,
     results: Vec<Entry>,
     pub content: Content,
-    /// Archivos encontrados por lo que dicen, y cuántos hay en total.
+    /// Files found by what they say, and how many there are in total.
     inside: (u32, Vec<Entry>),
-    /// Falta la respuesta de la búsqueda dentro de los archivos.
+    /// The answer of the search inside files is still missing.
     inside_pending: bool,
-    /// Última petición. Las respuestas a otras anteriores se descartan.
+    /// Latest request. Answers to earlier ones are discarded.
     id: u32,
     pending: bool,
-    /// Ya han llegado los nombres de la última petición.
+    /// The names of the latest request have already arrived.
     names_done: bool,
-    /// Se pulsó Entrar antes de que llegaran los resultados de lo escrito.
+    /// Enter was pressed before the results for what was typed arrived.
     enter_later: Option<bool>,
-    /// Fila que se elegirá al llegar la respuesta, al volver atrás.
+    /// Row to select when the answer arrives, after going back.
     select_later: usize,
     denied: bool,
     pub catalog: Catalog,
-    /// Sin él, no se recuerda lo que se abre.
+    /// Without it, what is opened is not remembered.
     pub usage: Option<Usage>,
-    /// Para entender «fecha:hoy».
+    /// To understand "date:today".
     pub calendar: Calendar,
+    pub preview: Option<Preview>,
+    previews: u32,
+    /// Files open with a single click.
+    pub one_click: bool,
+    /// A click shows the preview.
+    pub click_previews: bool,
 }
 
-/// Con menos resultados que estos se ofrecen programas de nombre parecido.
+/// With fewer results than this, programs with a similar name are offered.
 const FEW: u32 = 20;
 
 impl App {
@@ -149,22 +202,34 @@ impl App {
             catalog: Catalog::new(lang),
             usage: None,
             calendar: Calendar::utc(usage::now() as i64),
+            preview: None,
+            previews: 0,
+            one_click: false,
+            click_previews: true,
         };
         a.build();
         a
     }
 
-    /// Vuelve al estado inicial, listo para la próxima vez.
+    /// Goes back to the initial state, ready for next time.
     pub fn reset(&mut self) {
         self.field.set("");
         self.place = None;
         self.past.clear();
         self.select_later = 0;
         let _ = self.refresh();
-        // Libera las listas largas mientras está oculta.
+        // Frees the long lists while hidden.
         self.listing = Vec::new();
         self.results = Vec::new();
         self.inside = (0, Vec::new());
+    }
+
+    pub fn set_lang(&mut self, lang: Lang) {
+        if lang != self.lang {
+            self.lang = lang;
+            self.catalog.set_lang(lang);
+            self.build();
+        }
     }
 
     pub fn set_home(&mut self, favorites: Vec<Entry>, drives: Vec<Entry>) {
@@ -182,21 +247,22 @@ impl App {
         self.field.text().trim()
     }
 
-    /// Filas de una sola línea, como la vista de lista del Finder.
+    /// Single-line rows, like Finder's list view.
     pub fn compact(&self) -> bool {
         self.place.is_some() || self.query().is_empty()
     }
 
-    /// Falta la respuesta a lo último que se pidió.
+    /// The answer to the last request is still missing.
     pub fn waiting(&self) -> bool {
         self.pending
     }
 
-    // --- Contenido de la lista ---
+    // --- List contents ---
 
-    /// Reacciona a que haya cambiado el texto o la carpeta.
+    /// Reacts to a change of the text or the folder.
     fn refresh(&mut self) -> Vec<Action> {
         self.id = self.id.wrapping_add(1);
+        self.preview = None;
         self.enter_later = None;
         self.pending = false;
         self.names_done = false;
@@ -205,13 +271,13 @@ impl App {
         self.inside_pending = false;
         if self.place.is_none() && !self.query().is_empty() {
             self.inside_pending = self.content != Content::Off;
-            // Se conserva la lista anterior hasta que llegue la nueva: sin esto,
-            // la ventana parpadearía con cada letra.
+            // The previous list is kept until the new one arrives: without this,
+            // the window would flicker with every letter.
             self.pending = true;
             self.selected = self.first();
             self.scroll = 0.0;
             if self.service == Service::Offline {
-                // Los programas se encuentran aunque el servicio no conteste.
+                // Programs are found even if the service does not answer.
                 self.rank(&[], 0);
                 self.pending = self.needs_inside();
             }
@@ -226,17 +292,17 @@ impl App {
         Vec::new()
     }
 
-    /// Solo se busca dentro de los archivos.
+    /// Only the inside of files is searched.
     fn only_inside(&self) -> bool {
         !self.parsed().filter().content().is_empty()
     }
 
-    /// Sin esa respuesta no hay nada que mostrar.
+    /// Without that answer there is nothing to show.
     fn needs_inside(&self) -> bool {
         self.inside_pending && self.results.is_empty()
     }
 
-    /// Petición de búsqueda actual, también para repetirla tras una desconexión.
+    /// Current search request, also to repeat it after a disconnection.
     pub fn ask(&self) -> Action {
         Action::Search {
             id: self.id,
@@ -244,7 +310,7 @@ impl App {
         }
     }
 
-    /// Lo que se debe pedir de nuevo si el servicio vuelve.
+    /// What must be requested again if the service comes back.
     pub fn retry(&self) -> Option<Action> {
         (self.service != Service::Ready).then(|| self.ask())
     }
@@ -263,8 +329,8 @@ impl App {
         self.arrived()
     }
 
-    /// Recibe lo encontrado dentro de los archivos. Devuelve `None` si no cambia
-    /// lo que se ve.
+    /// Receives what was found inside files. Returns `None` if what is seen does
+    /// not change.
     pub fn set_inside(&mut self, id: u32, total: u32, list: Vec<Entry>) -> Option<Vec<Action>> {
         if id != self.id || self.place.is_some() || self.query().is_empty() {
             return None;
@@ -274,7 +340,7 @@ impl App {
         self.inside_pending = false;
         if self.pending {
             if !self.names_done && self.service != Service::Offline {
-                // Se mostrará junto con los nombres.
+                // It will be shown together with the names.
                 return None;
             }
             self.pending = false;
@@ -284,7 +350,7 @@ impl App {
         if nothing {
             return None;
         }
-        // Llega más tarde que los nombres: lo elegido no debe moverse.
+        // It arrives later than the names: the selection must not move.
         let (path, scroll) = (self.entry().map(|e| e.path.clone()), self.scroll);
         self.build();
         let same = |r: &Row| matches!(r, Row::Entry(e) if Some(&e.path) == path.as_ref());
@@ -299,11 +365,11 @@ impl App {
         Query::with(self.query(), &self.calendar)
     }
 
-    /// Junta los archivos del servicio con los programas y lo usado hace poco.
+    /// Merges the service's files with programs and what was used recently.
     fn rank(&mut self, items: &[Item], total: u32) {
         let query = self.parsed();
         let now = usage::now();
-        // Sin palabras el orden es por fecha, y el uso no debe alterarlo.
+        // Without words the order is by date, and usage must not alter it.
         let boost = |e: &Entry| match &self.usage {
             Some(u) if !query.only_filters() => (u.boost(&e.path, now) * (1 << 24) as f32) as u32,
             _ => 0,
@@ -312,7 +378,7 @@ impl App {
         self.total = total;
         for i in items {
             let e = Entry::from_item(i);
-            // Los accesos directos del menú Inicio ya salen como aplicaciones.
+            // Start menu shortcuts already show up as applications.
             if in_start_menu(&e.path) {
                 self.total = self.total.saturating_sub(1);
             } else {
@@ -325,15 +391,15 @@ impl App {
             if f.fuzzy && total >= FEW {
                 continue;
             }
-            // Algunas aplicaciones se abren por la ruta de su programa, que el
-            // servicio también encuentra.
+            // Some applications are opened by the path of their program, which the
+            // service also finds.
             if let Some(same) = all.iter_mut().find(|(_, o)| o.path == e.path) {
                 if score > same.0 {
                     *same = (score, e);
                 }
                 continue;
             }
-            // El servicio ya cuenta los archivos, aunque no los haya enviado.
+            // The service already counts the files, even if it has not sent them.
             if !e.is_file() || total == 0 {
                 self.total += 1;
             }
@@ -430,7 +496,7 @@ impl App {
                     .collect();
                 add(&mut rows, self.lang.inside(), &list);
             }
-            // Los grupos siguen el orden de su mejor resultado.
+            // Groups follow the order of their best result.
             let mut groups: Vec<(&'static str, Vec<Entry>)> = Vec::new();
             for e in rest {
                 let title = self.lang.group(e.kind);
@@ -443,7 +509,7 @@ impl App {
                 add(&mut rows, title, list);
             }
             let note = match self.service {
-                // Lo que se ve son solo programas: conviene saberlo.
+                // What is seen is only programs: worth knowing.
                 Service::Offline => Some(self.lang.offline()),
                 Service::Indexing if self.results.is_empty() => Some(self.lang.indexing()),
                 _ if self.pending || !rows.is_empty() => None,
@@ -458,9 +524,18 @@ impl App {
         self.selected = self.first();
         self.scroll = 0.0;
         self.hover = None;
+        // The preview stays while its file is in the list.
+        if let Some(p) = self.preview.take() {
+            let same = |r: &Row| matches!(r, Row::Entry(e) if e.path == p.entry.path);
+            if let Some(i) = self.rows.iter().position(same) {
+                self.selected = i;
+                self.preview = Some(p);
+                self.reveal_selection();
+            }
+        }
     }
 
-    /// Resultados que indica el pie de la ventana.
+    /// Number of results shown in the window's footer.
     pub fn count(&self) -> u32 {
         if self.place.is_some() || self.inside_pending {
             return self.total;
@@ -468,7 +543,7 @@ impl App {
         if self.results.is_empty() {
             return self.inside.0;
         }
-        // Un archivo puede salir por su nombre y por su contenido.
+        // A file can show up both by its name and by its content.
         let new = |r: &&Row| {
             matches!(r, Row::Entry(e) if e.fragment.is_some()
                 && !self.results.iter().any(|o| o.path == e.path))
@@ -476,7 +551,7 @@ impl App {
         self.total + self.rows.iter().filter(new).count() as u32
     }
 
-    // --- Medidas ---
+    // --- Measurements ---
 
     fn height_of(&self, r: &Row) -> f32 {
         match r {
@@ -489,7 +564,7 @@ impl App {
         }
     }
 
-    /// Posición y altura de cada fila, sin contar el desplazamiento.
+    /// Position and height of each row, not counting the scroll.
     pub fn layout(&self) -> impl Iterator<Item = (usize, f32, f32)> + '_ {
         let mut y = PAD;
         self.rows.iter().enumerate().map(move |(i, r)| {
@@ -503,12 +578,23 @@ impl App {
         self.rows.iter().map(|r| self.height_of(r)).sum::<f32>() + 2.0 * PAD
     }
 
-    /// Altura visible de la lista.
+    /// Visible height of the list.
     pub fn list_height(&self) -> f32 {
         if self.rows.is_empty() {
             0.0
+        } else if self.preview.is_some() {
+            LIST
         } else {
             self.content().min(LIST)
+        }
+    }
+
+    /// The preview takes the rest.
+    pub fn list_width(&self) -> f32 {
+        if self.preview.is_some() {
+            NARROW
+        } else {
+            WIDTH
         }
     }
 
@@ -519,7 +605,7 @@ impl App {
         }
     }
 
-    /// El pie solo aparece si hay algo que hacer con la lista.
+    /// The footer only appears if there is something to do with the list.
     pub fn foot_height(&self) -> f32 {
         if self.is_choice(self.selected) {
             FOOT
@@ -538,10 +624,10 @@ impl App {
         self.scroll = (self.scroll + d).clamp(0.0, self.max_scroll());
     }
 
-    /// Fila que ocupa la altura `y` de la ventana.
+    /// Row at height `y` of the window.
     pub fn row_at(&self, x: f32, y: f32) -> Option<usize> {
         let y = y - BAR;
-        if !(0.0..WIDTH).contains(&x) || !(0.0..self.list_height()).contains(&y) {
+        if !(0.0..self.list_width()).contains(&x) || !(0.0..self.list_height()).contains(&y) {
             return None;
         }
         let y = y + self.scroll;
@@ -551,7 +637,7 @@ impl App {
             .filter(|i| self.is_choice(*i))
     }
 
-    // --- Selección ---
+    // --- Selection ---
 
     fn is_choice(&self, i: usize) -> bool {
         matches!(self.rows.get(i), Some(Row::Entry(_) | Row::Sum(_)))
@@ -579,7 +665,7 @@ impl App {
             };
             match next {
                 Some(i) => self.selected = i,
-                // Una sola pulsación en el extremo da la vuelta a la lista.
+                // A single key press at the end wraps around the list.
                 None if n == 1 => {
                     self.selected = if down {
                         self.first()
@@ -600,7 +686,7 @@ impl App {
         let Some((i, top, h)) = self.layout().find(|(i, ..)| *i == self.selected) else {
             return;
         };
-        // Con la primera fila elegida se ve también el título.
+        // With the first row selected, the title is visible too.
         let top = if i == self.first() { 0.0 } else { top - PAD };
         let bottom = self.layout().find(|(j, ..)| *j == i).map_or(0.0, |r| r.1) + h + PAD;
         let view = self.list_height();
@@ -611,9 +697,9 @@ impl App {
             .clamp(0.0, self.max_scroll());
     }
 
-    // --- Autocompletado ---
+    // --- Autocomplete ---
 
-    /// Lo que falta para completar el nombre elegido, si empieza por lo escrito.
+    /// What is left to complete the selected name, if it starts with what was typed.
     pub fn ghost(&self) -> Option<&str> {
         let typed = self.field.text();
         if typed.trim().is_empty() || !self.field.at_end() {
@@ -624,7 +710,7 @@ impl App {
         let mut seen = Vec::new();
         for (i, c) in name.char_indices() {
             if seen.len() >= wanted.len() {
-                // No se corta entre una letra y su acento.
+                // No cut between a letter and its accent.
                 if ('\u{300}'..='\u{36F}').contains(&c) {
                     continue;
                 }
@@ -638,7 +724,7 @@ impl App {
         None
     }
 
-    // --- Navegación ---
+    // --- Navigation ---
 
     fn go(&mut self, place: Entry) -> Vec<Action> {
         self.past.push(Past {
@@ -667,7 +753,7 @@ impl App {
         self.field.set(&p.text);
         self.place = None;
         let actions = match p.place {
-            // El texto filtraba una carpeta: se vuelve a leer y a filtrar.
+            // The text was filtering a folder: it is read and filtered again.
             Some(place) => self.visit(place),
             None => self.refresh(),
         };
@@ -695,7 +781,7 @@ impl App {
         }
     }
 
-    /// Abre lo elegido, o lo muestra en su carpeta.
+    /// Opens the selection, or shows it in its folder.
     fn enter(&mut self, in_folder: bool) -> Vec<Action> {
         if self.pending {
             self.enter_later = Some(in_folder);
@@ -714,7 +800,7 @@ impl App {
                     actions.extend(self.go(e));
                     return actions;
                 }
-                // Un disco no está dentro de ninguna carpeta, ni un ajuste.
+                // A drive is not inside any folder, and neither is a setting.
                 let inside = e.kind != Kind::Setting && e.path.parent().is_some();
                 actions.push(if in_folder && inside {
                     Action::Reveal(e.path)
@@ -733,7 +819,128 @@ impl App {
 
     pub fn click(&mut self, row: usize) -> Vec<Action> {
         self.selected = row;
+        if self.one_click {
+            self.enter(false)
+        } else if self.click_previews || self.preview.is_some() {
+            self.show_preview()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn double_click(&mut self) -> Vec<Action> {
         self.enter(false)
+    }
+
+    // --- Preview ---
+
+    /// Shows the preview of the selected row, or none if it is not a file.
+    fn show_preview(&mut self) -> Vec<Action> {
+        let Some(entry) = self.entry().cloned() else {
+            self.preview = None;
+            return Vec::new();
+        };
+        if matches!(&self.preview, Some(p) if p.entry.path == entry.path) {
+            return Vec::new();
+        }
+        self.previews = self.previews.wrapping_add(1);
+        let id = self.previews;
+        let path = entry.path.clone();
+        let readable = entry.is_file() && !entry.is_folder() && entry.kind != Kind::App;
+        self.preview = Some(Preview {
+            glance: if readable {
+                Glance::Loading
+            } else {
+                Glance::Nothing
+            },
+            entry,
+            version: id,
+            page: 0,
+            scroll: 0.0,
+            id,
+            turning: false,
+        });
+        if readable {
+            vec![Action::Preview { id, path, page: 0 }]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn toggle_preview(&mut self) -> Vec<Action> {
+        if self.preview.take().is_some() || self.pending {
+            return Vec::new();
+        }
+        let actions = self.show_preview();
+        self.reveal_selection();
+        actions
+    }
+
+    pub fn set_preview(&mut self, id: u32, glance: Glance) {
+        if let Some(p) = &mut self.preview
+            && p.id == id
+        {
+            p.turning = false;
+            p.glance = glance;
+            self.previews = self.previews.wrapping_add(1);
+            p.version = self.previews;
+        }
+    }
+
+    pub fn turn_page(&mut self, forward: bool) -> Vec<Action> {
+        let Some(p) = &mut self.preview else {
+            return Vec::new();
+        };
+        let page = if forward {
+            Some(p.page + 1).filter(|n| *n < p.pages())
+        } else {
+            p.page.checked_sub(1)
+        };
+        let (Some(page), false) = (page, p.turning) else {
+            return Vec::new();
+        };
+        self.previews = self.previews.wrapping_add(1);
+        p.id = self.previews;
+        p.page = page;
+        p.turning = true;
+        // The previous page is read from its end when going back.
+        p.scroll = if forward { 0.0 } else { f32::MAX };
+        vec![Action::Preview {
+            id: p.id,
+            path: p.entry.path.clone(),
+            page,
+        }]
+    }
+
+    /// Moves the preview, `max` being how much of it does not fit. At the end of a
+    /// page it goes on with the next one.
+    pub fn scroll_preview(&mut self, d: f32, max: f32) -> Vec<Action> {
+        let Some(p) = &mut self.preview else {
+            return Vec::new();
+        };
+        let now = p.scroll.clamp(0.0, max);
+        let next = (now + d).clamp(0.0, max);
+        if next == now && !p.turning {
+            return self.turn_page(d > 0.0);
+        }
+        p.scroll = next;
+        Vec::new()
+    }
+
+    /// Button under the pointer that turns the pages: forward or back.
+    pub fn pager_at(&self, x: f32, y: f32) -> Option<bool> {
+        let p = self.preview.as_ref()?;
+        let top = BAR + LIST - INFO + (INFO - PAGER) / 2.0;
+        if p.pages() < 2 || !(top..top + PAGER).contains(&y) {
+            return None;
+        }
+        let right = WIDTH - 12.0 - PAGER;
+        let left = right - PAGER_GAP - PAGER;
+        if (right..right + PAGER).contains(&x) {
+            Some(true)
+        } else {
+            (left..left + PAGER).contains(&x).then_some(false)
+        }
     }
 
     pub fn insert(&mut self, s: &str) -> Vec<Action> {
@@ -742,9 +949,19 @@ impl App {
     }
 
     pub fn key(&mut self, k: Key) -> Vec<Action> {
+        let mut actions = self.press(k);
+        // The preview follows the selection.
+        if self.preview.is_some() {
+            actions.extend(self.show_preview());
+        }
+        actions
+    }
+
+    fn press(&mut self, k: Key) -> Vec<Action> {
         let word = if k.ctrl { Step::Word } else { Step::Char };
         match k.code {
             ENTER => return self.enter(k.ctrl),
+            ESCAPE if self.preview.is_some() => self.preview = None,
             ESCAPE if self.field.text().is_empty() => return vec![Action::Hide],
             ESCAPE => {
                 self.field.set("");
@@ -781,7 +998,7 @@ impl App {
             RIGHT => self.field.move_caret(word, true, k.shift),
             HOME => self.field.move_caret(Step::All, false, k.shift),
             END => self.field.move_caret(Step::All, true, k.shift),
-            // AltGr llega como Ctrl+Alt, y sirve para escribir.
+            // AltGr arrives as Ctrl+Alt, and is used for typing.
             code if k.ctrl && !k.alt => return self.command(code),
             _ => {}
         }
@@ -793,6 +1010,7 @@ impl App {
         match u8::try_from(code).map(char::from) {
             Ok('A') => self.field.select_all(),
             Ok('V') => return vec![Action::Paste],
+            Ok('Y') => return self.toggle_preview(),
             Ok('C') if !selected.is_empty() => return vec![Action::Copy(selected)],
             Ok('X') if !selected.is_empty() => {
                 self.field.erase(Step::Char, false);
@@ -876,7 +1094,7 @@ pub mod tests {
     }
 
     #[test]
-    fn completa_respetando_mayusculas_y_acentos() {
+    fn completes_respecting_case_and_accents() {
         let mut a = typed("camion", &[item(r"C:\Camión rojo.pdf", 0)]);
         assert_eq!(a.ghost(), Some(" rojo.pdf"));
         assert!(
@@ -888,17 +1106,17 @@ pub mod tests {
             typed("rojo", &[item(r"C:\Camión rojo.pdf", 0)]).ghost(),
             None
         );
-        // Acento escrito como carácter aparte.
+        // Accent written as a separate character.
         let a = typed("cafe", &[item("C:\\cafe\u{301}s.txt", 0)]);
         assert_eq!(a.ghost(), Some("s.txt"));
     }
 
     #[test]
-    fn entrar_espera_a_los_resultados_de_lo_escrito() {
+    fn enter_waits_for_the_results_of_what_was_typed() {
         let mut a = typed("inf", &[item(r"C:\viejo.txt", 0)]);
         let n = id(&a.insert("orme"));
         assert_eq!(press(&mut a, ENTER), vec![]);
-        // Una respuesta atrasada no debe abrir nada.
+        // A late answer must not open anything.
         assert_eq!(a.set_results(n - 1, 1, &[item(r"C:\viejo.txt", 0)]), vec![]);
         assert_eq!(
             a.set_results(n, 1, &[item(r"C:\informe.txt", 0)]),
@@ -907,7 +1125,7 @@ pub mod tests {
     }
 
     #[test]
-    fn navega_por_carpetas_y_vuelve() {
+    fn browses_folders_and_goes_back() {
         let mut a = typed("d", &[item(r"C:\a.txt", 0), item(r"C:\Docs", DIR)]);
         press(&mut a, DOWN);
         let there = a.selected;
@@ -930,10 +1148,10 @@ pub mod tests {
     }
 
     #[test]
-    fn una_carpeta_denegada_no_parece_vacia() {
+    fn a_denied_folder_does_not_look_empty() {
         let mut a = typed("d", &[item(r"C:\Docs", DIR)]);
         let n = id(&press(&mut a, TAB));
-        // La primera vez completa el nombre; la segunda entra.
+        // The first time completes the name; the second goes in.
         a.set_results(n, 1, &[item(r"C:\Docs", DIR)]);
         let n = id(&press(&mut a, TAB));
         a.set_listing(n, None);
@@ -941,7 +1159,7 @@ pub mod tests {
     }
 
     #[test]
-    fn la_seleccion_salta_los_titulos_y_queda_a_la_vista() {
+    fn the_selection_skips_headers_and_stays_visible() {
         let all: Vec<_> = (0..60)
             .map(|i| item(&format!("C:\\{i}.{}", ["txt", "png"][i % 2]), 0))
             .collect();
@@ -962,7 +1180,7 @@ pub mod tests {
     }
 
     #[test]
-    fn junta_programas_y_archivos_segun_el_uso() {
+    fn merges_programs_and_files_by_usage() {
         let start = |a: &mut App, text: &str, items: &[Item]| -> Vec<String> {
             press(a, ESCAPE);
             let n = id(&a.insert(text));
@@ -988,18 +1206,18 @@ pub mod tests {
         assert_eq!(names[..2], ["Visual Studio Code", "Codeblocks.txt"]);
         assert!(!names.contains(&"Visual Studio Code.lnk".into()));
         assert_eq!(a.total as usize, names.len());
-        // Una carpeta interna con el nombre exacto no tapa el programa. El motor
-        // ya la envía con la clase reducida.
+        // An inner folder with the exact name does not hide the program. The engine
+        // already sends it with a reduced class.
         let inner = [file(r"C:\\Users\\ana\\AppData\\x\\chrome", 4)];
         assert_eq!(start(&mut a, "chrome", &inner)[0], "Google Chrome");
-        // Tampoco un archivo visible con ese nombre y otra extensión, con la
-        // puntuación que le da el motor.
+        // Nor does a visible file with that name and another extension, with the
+        // score the engine gives it.
         let texture = [Item {
             score: 6 << 24 | 1 << 23 | (255 - 10) << 1,
             ..item(r"C:\Texturas\Chrome.dds", 0)
         }];
         assert_eq!(start(&mut a, "chrome", &texture)[0], "Google Chrome");
-        // Tras abrir varias veces el último, pasa al principio.
+        // After opening the last one several times, it moves to the top.
         for _ in 0..8 {
             start(&mut a, "mi code", &files[2..]);
             let actions = press(&mut a, ENTER);
@@ -1007,13 +1225,13 @@ pub mod tests {
             assert_eq!(actions[1], Action::Open(r"C:\mi code.txt".into()));
         }
         assert_eq!(start(&mut a, "code", &files)[0], "mi code.txt");
-        // Si se pide por fecha, el uso no cuenta.
+        // If asked for by date, usage does not count.
         let found = start(&mut a, "ext:txt", &files);
         assert_eq!(found[0], "Codeblocks.txt");
     }
 
     #[test]
-    fn sin_servicio_encuentra_programas() {
+    fn finds_programs_without_the_service() {
         let mut a = App::new(Lang::Es);
         a.catalog = crate::catalog::tests::catalog();
         a.set_service(Service::Offline);
@@ -1029,7 +1247,7 @@ pub mod tests {
     }
 
     #[test]
-    fn une_lo_encontrado_dentro_de_los_archivos() {
+    fn merges_what_was_found_inside_files() {
         let inside = |p: &str| Entry::inside(p.into(), 5, 0, "…un trozo…".into());
         let mut a = App::new(Lang::Es);
         a.content = Content::Reading;
@@ -1041,7 +1259,7 @@ pub mod tests {
             };
             a.rows.iter().map(name).collect()
         };
-        // Primero lo de dentro: no se dibuja hasta que lleguen los nombres.
+        // Inside matches first: nothing is drawn until the names arrive.
         let n = id(&a.insert("contrato"));
         let found = vec![inside(r"C:\a.txt"), inside(r"C:\piso.pdf")];
         assert_eq!(a.set_inside(n, 2, found.clone()), None);
@@ -1056,7 +1274,7 @@ pub mod tests {
         assert_eq!(names(&a), expected);
         assert_eq!((a.count(), a.selected), (2, 1));
 
-        // Al revés: lo elegido no cambia de sitio.
+        // The other way round: the selection does not move.
         let n = id(&a.insert("s"));
         let many: Vec<_> = (0..9).map(|i| item(&format!("C:\\{i}.png"), 0)).collect();
         a.set_results(n, 9, &many);
@@ -1069,7 +1287,7 @@ pub mod tests {
         assert_eq!(a.entry().unwrap().name, chosen);
         assert!(names(&a).contains(&"piso.pdf".into()));
 
-        // Sin nombres se espera, también si ya se pulsó Entrar.
+        // With no names it waits, also if Enter was already pressed.
         press(&mut a, ESCAPE);
         let n = id(&a.insert("contenido:piso"));
         assert_eq!(a.set_results(n, 0, &[]), vec![]);
@@ -1084,14 +1302,14 @@ pub mod tests {
         a.set_inside(n, 0, vec![]);
         assert_eq!(a.rows, [Row::Note(Lang::Es.inside_reading())]);
 
-        // Funciona sin el servicio de nombres.
+        // It works without the name service.
         a.set_service(Service::Offline);
         press(&mut a, ESCAPE);
         let n = id(&a.insert("piso"));
         a.set_inside(n, 2, found);
         assert!(names(&a).contains(&"piso.pdf".into()));
 
-        // Sin activarlo no se espera a nada, y se explica.
+        // If it is not turned on nothing is waited for, and this is explained.
         let mut a = App::new(Lang::Es);
         let n = id(&a.insert("contenido:piso"));
         a.set_results(n, 0, &[]);
@@ -1099,7 +1317,86 @@ pub mod tests {
     }
 
     #[test]
-    fn calcula_y_avisa_sin_servicio() {
+    fn a_click_previews_and_a_double_click_opens() {
+        let mut a = App::new(Lang::En);
+        a.insert("report");
+        let id = a.id;
+        a.set_results(
+            id,
+            2,
+            &[item(r"C:\a\report.pdf", 0), item(r"C:\a\report.txt", 0)],
+        );
+        let row = a.first();
+        let path = PathBuf::from(r"C:\a\report.pdf");
+        let ask = |id, page| Action::Preview {
+            id,
+            path: path.clone(),
+            page,
+        };
+        let actions = a.click(row);
+        let first = a.preview.as_ref().unwrap().id;
+        assert_eq!(actions, [ask(first, 0)]);
+        assert_eq!((a.list_width(), a.list_height()), (NARROW, LIST));
+        // Clicking it again reads nothing.
+        assert_eq!(a.click(row), []);
+
+        // Three pages: scrolling past the end of one goes on with the next.
+        let page = || {
+            let p = Pixels {
+                width: 1,
+                height: 1,
+                data: vec![0; 4],
+            };
+            Glance::Picture(p, 3)
+        };
+        a.set_preview(first, page());
+        assert_eq!(a.scroll_preview(50.0, 80.0), []);
+        assert_eq!(a.scroll_preview(50.0, 80.0), []);
+        let turned = a.scroll_preview(50.0, 80.0);
+        let second = a.preview.as_ref().unwrap().id;
+        assert_eq!(turned, [ask(second, 1)]);
+        assert_eq!(a.turn_page(true), [], "the page has not arrived");
+        // A late answer to the first request changes nothing.
+        a.set_preview(first, Glance::Nothing);
+        assert_eq!(a.preview.as_ref().unwrap().pages(), 3);
+        a.set_preview(second, page());
+        assert!(!a.turn_page(true).is_empty());
+        a.set_preview(a.preview.as_ref().unwrap().id, page());
+        assert_eq!(a.turn_page(true), [], "it was the last one");
+
+        // The arrows change it, and Escape closes only the preview.
+        assert!(matches!(
+            &press(&mut a, DOWN)[..],
+            [Action::Preview { page: 0, .. }]
+        ));
+        assert_eq!(press(&mut a, ESCAPE), []);
+        assert!(a.preview.is_none() && !a.rows.is_empty());
+        let open = |a: &mut App| a.double_click().contains(&Action::Open(path.clone()));
+        a.click(row);
+        assert!(open(&mut a));
+
+        // Typing closes it, and folders have nothing to read.
+        a.insert("s");
+        assert!(a.preview.is_none());
+        a.one_click = true;
+        a.set_results(a.id, 1, &[item(r"C:\a\report.pdf", 0)]);
+        let actions = a.click(row);
+        assert!(actions.contains(&Action::Open(path.clone())));
+        a.one_click = false;
+        a.click_previews = false;
+        assert_eq!(a.click(row), []);
+        let y = Key {
+            code: u16::from(b'Y'),
+            ctrl: true,
+            ..Key::default()
+        };
+        assert_eq!(a.key(y).len(), 1);
+        assert_eq!(a.key(y), []);
+        assert!(a.preview.is_none());
+    }
+
+    #[test]
+    fn calculates_and_warns_without_the_service() {
         let mut a = typed("2*3,5", &[]);
         assert_eq!(press(&mut a, ENTER)[0], Action::Copy("7".into()));
         a.set_service(Service::Offline);

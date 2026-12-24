@@ -1,4 +1,4 @@
-//! Conexión de un programa del usuario con el servicio.
+//! Connection from a user's program to the service.
 
 use crate::event::Event;
 use crate::pipe::{Connection, name_for};
@@ -7,7 +7,7 @@ use buscador_core::protocol::{MAX_RESPONSE, Request, Response};
 use std::io;
 use std::time::Duration;
 
-/// Margen para la primera búsqueda, que calcula los permisos.
+/// Time allowed for the first search, which computes the permissions.
 const LIMIT: Duration = Duration::from_secs(10);
 
 pub struct Client {
@@ -16,7 +16,7 @@ pub struct Client {
 }
 
 impl Client {
-    /// Se conecta al servicio, comprobando que es él.
+    /// Connects to the service, checking that it really is the service.
     pub fn connect() -> io::Result<Self> {
         let name = name_for(&Token::current()?.sid()?);
         Self::over(Connection::open(&name)?)
@@ -40,7 +40,7 @@ impl Client {
         Response::decode(&body).map_err(|_| io::ErrorKind::InvalidData.into())
     }
 
-    /// Espera la siguiente respuesta sin límite de tiempo.
+    /// Waits for the next response with no time limit.
     pub fn listen(&self) -> io::Result<Response> {
         let body = self.pipe.read_frame(MAX_RESPONSE, &self.never, None)?;
         Response::decode(&body).map_err(|_| io::ErrorKind::InvalidData.into())

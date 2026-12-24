@@ -1,11 +1,11 @@
-//! Servicio del buscador.
+//! Buscador service.
 //!
-//! Sin instalar puede probarse con `consola`, que hace lo mismo en primer plano.
+//! It can be tried without installing with `console`, which does the same in the foreground.
 #![cfg(windows)]
 #![forbid(unsafe_code)]
 
+mod access;
 mod engine;
-mod install;
 mod log;
 mod server;
 mod volume;
@@ -13,6 +13,7 @@ mod volume;
 use buscador_win::event::Event;
 use buscador_win::process;
 use buscador_win::security::Token;
+use buscador_win::setup;
 use engine::Options;
 use log::Log;
 use std::error::Error;
@@ -27,12 +28,11 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::{define_windows_service, service_dispatcher};
 
 const HELP: &str = "\
-buscador-servicio consola [--segundos N] [--datos CARPETA]   en primer plano, sin instalar
-buscador-servicio instalar --usuario SID                     instala e inicia el servicio
-buscador-servicio autorizar --usuario SID                    permite buscar a otro usuario
-buscador-servicio desautorizar --usuario SID                 deja de permitírselo
-buscador-servicio desinstalar                                lo detiene y lo elimina todo
-Todas requieren permisos de administrador.";
+buscador-service console [--seconds N] [--data FOLDER]   run in the foreground, not installed
+buscador-service authorize --user SID                    let another user search
+buscador-service revoke --user SID                       stop letting that user search
+buscador-service service                                 run as a service (used by Windows)
+All commands require administrator rights.";
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
@@ -45,21 +45,12 @@ fn main() {
             .cloned()
     };
     let result: Res<()> = match args.first().map(String::as_str) {
-        Some("servicio") => {
-            service_dispatcher::start(install::NAME, service_main).map_err(Into::into)
-        }
-        Some("consola") => console(value("--segundos"), value("--datos")),
-        Some("instalar") => match value("--usuario") {
-            Some(sid) => {
-                install::install(&sid).map(|()| println!("Servicio instalado y en marcha."))
-            }
-            None => Err("falta --usuario".into()),
+        Some("service") => service_dispatcher::start(setup::NAME, service_main).map_err(Into::into),
+        Some("console") => console(value("--seconds"), value("--data")),
+        Some(c @ ("authorize" | "revoke")) => match value("--user") {
+            Some(sid) => access::authorize(&sid, c == "authorize").map(|()| println!("Done.")),
+            None => Err("missing --user".into()),
         },
-        Some(c @ ("autorizar" | "desautorizar")) => match value("--usuario") {
-            Some(sid) => install::authorize(&sid, c == "autorizar").map(|()| println!("Hecho.")),
-            None => Err("falta --usuario".into()),
-        },
-        Some("desinstalar") => install::uninstall().map(|()| println!("Servicio eliminado.")),
         _ => {
             println!("{HELP}");
             Ok(())
@@ -72,7 +63,7 @@ fn main() {
 }
 
 fn console(seconds: Option<String>, data: Option<String>) -> Res<()> {
-    let data = PathBuf::from(data.unwrap_or_else(|| "datos".into()));
+    let data = PathBuf::from(data.unwrap_or_else(|| "data".into()));
     std::fs::create_dir_all(&data)?;
     let log = Arc::new(Log::new(None));
     let stop = Arc::new(Event::new()?);
@@ -95,7 +86,7 @@ fn console(seconds: Option<String>, data: Option<String>) -> Res<()> {
             let now = process::cpu_time();
             let share = (now - before).as_secs_f64() / every.as_secs_f64() * 100.0;
             let private = process::memory().map_or(0, |m| m.0) as f64 / 1e6;
-            log2.line(&format!("uso: {share:.2} % de un núcleo, {private:.0} MB"));
+            log2.line(&format!("usage: {share:.2}% of one core, {private:.0} MB"));
             before = now;
         }
     });
@@ -109,10 +100,10 @@ fn service_entry(_: Vec<OsString>) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let data = install::data_dir(exe.parent().unwrap_or(&exe));
-    let log = Arc::new(Log::new(Some(data.join("servicio.log"))));
+    let data = setup::data_dir(exe.parent().unwrap_or(&exe));
+    let log = Arc::new(Log::new(Some(data.join("service.log"))));
     if let Err(e) = run_service(data, &log) {
-        log.line(&format!("error grave: {e}"));
+        log.line(&format!("fatal error: {e}"));
     }
 }
 
@@ -120,10 +111,10 @@ fn run_service(data: PathBuf, log: &Arc<Log>) -> Res<()> {
     let stop = Arc::new(Event::new()?);
     let status = Arc::new(OnceLock::<service_control_handler::ServiceStatusHandle>::new());
     let (on_stop, on_status) = (stop.clone(), status.clone());
-    let handle = service_control_handler::register(install::NAME, move |c| match c {
+    let handle = service_control_handler::register(setup::NAME, move |c| match c {
         ServiceControl::Stop | ServiceControl::Shutdown => {
             if let Some(s) = on_status.get() {
-                // Guardar el índice lleva menos de un segundo; se pide margen.
+                // Saving the index takes less than a second; some margin is requested.
                 let _ = s.set_service_status(state(ServiceState::StopPending, 0));
             }
             on_stop.set();
@@ -134,17 +125,14 @@ fn run_service(data: PathBuf, log: &Arc<Log>) -> Res<()> {
     })?;
     let _ = status.set(handle);
     handle.set_service_status(state(ServiceState::Running, 0))?;
-    let text = std::fs::read_to_string(data.join(install::USERS))?;
-    let users = text
-        .lines()
-        .map(str::trim)
-        .filter(|s| install::valid_sid(s));
+    let text = std::fs::read_to_string(data.join(setup::USERS))?;
+    let users = text.lines().map(str::trim).filter(|s| setup::valid_sid(s));
     let options = Options {
         users: users.map(Into::into).collect(),
         data,
     };
     let result = engine::run(&options, &stop, log);
-    // Un código distinto de cero hace que Windows reinicie el servicio.
+    // A non-zero code makes Windows restart the service.
     let code = u32::from(result.is_err());
     handle.set_service_status(state(ServiceState::Stopped, code))?;
     Ok(result?)

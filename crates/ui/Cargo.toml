@@ -1,6 +1,6 @@
 [package]
 name = "buscador-ui"
-description = "Ventana de búsqueda"
+description = "Search window"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,7 @@ publish.workspace = true
 workspace = true
 
 [[bin]]
-name = "buscador-ventana"
+name = "buscador-window"
 path = "src/main.rs"
 
 [dependencies]
@@ -23,3 +23,6 @@ windows-canvas = "0.101"
 windows-core = "0.101"
 windows-text = "0.101"
 windows-window = "0.101"
+
+[build-dependencies]
+winresource = { version = "0.1.34", default-features = false }

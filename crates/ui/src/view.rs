@@ -1,8 +1,11 @@
-//! Dibujo de la ventana.
+//! Drawing of the window.
 
-use crate::app::{App, BAR, FOOT, PAD, Row, WIDTH};
+use crate::app::{
+    App, BAR, FOOT, Glance, INFO, LIST, NARROW, PAD, PAGER, PAGER_GAP, Preview, Row, WIDTH,
+};
 use crate::files::{Entry, Kind, location};
 use crate::lang::Lang;
+use crate::panel::{BUTTON, Control, EDGE, Panel, SEGMENT, What};
 use buscador_win::desktop::{Local, local_time};
 use buscador_win::shell::{Known, Pixels};
 use buscador_win::stage::RADIUS;
@@ -21,13 +24,26 @@ use windows_text::{
 };
 
 const MARGIN: f32 = 20.0;
-/// Donde empieza el texto de la búsqueda.
+/// Where the text of the search starts.
 const TEXT_X: f32 = 56.0;
+/// Where the text of the search ends, before the settings button.
+const TEXT_END: f32 = WIDTH - 60.0;
+/// Room around what a preview shows.
+const PANE_PAD: f32 = 14.0;
+/// Width of what a preview shows.
+pub const PANE: f32 = WIDTH - NARROW - 2.0 * PANE_PAD;
+/// Height of the visible part of a preview.
+const PANE_HEIGHT: f32 = LIST - INFO;
+
+/// The settings button is at the right end of the bar.
+pub fn on_gear(x: f32, y: f32) -> bool {
+    (WIDTH - 50.0..WIDTH - 12.0).contains(&x) && (13.0..BAR - 13.0).contains(&y)
+}
 
 #[derive(Clone, Copy)]
 pub struct Theme {
     background: ColorF,
-    /// Fondo cuando no hay desenfoque detrás.
+    /// Background when there is no blur behind.
     solid: ColorF,
     text: ColorF,
     secondary: ColorF,
@@ -69,7 +85,7 @@ const LIGHT: Theme = Theme {
     accent: ColorF::from_rgb8(0, 106, 232),
 };
 
-/// Tipos de letra de la ventana, en el orden de [`Fonts::formats`].
+/// Fonts of the window, in the order of [`Fonts::formats`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Font {
     Query,
@@ -82,18 +98,24 @@ enum Font {
     Glyph,
     BigGlyph,
     TinyGlyph,
+    HugeGlyph,
+    BigBadge,
+    Centered,
+    /// The text of a preview, in several lines.
+    Page,
+    CodePage,
 }
 
-/// Textos ya compuestos que se guardan como máximo.
+/// Maximum number of laid-out texts kept.
 const LAYOUTS: usize = 1_000;
 
-/// Tipo de letra, ancho y alto de un texto compuesto.
+/// Font, width and height of a laid-out text.
 type Shape = (Font, [u32; 2]);
 
 struct Fonts {
-    formats: [TextFormat; 10],
-    /// Componer un texto cuesta mucho más que dibujarlo, y de una letra a la
-    /// siguiente casi todos se repiten.
+    formats: [TextFormat; 15],
+    /// Laying out a text costs much more than drawing it, and from one letter to
+    /// the next almost all of them repeat.
     layouts: RefCell<HashMap<Shape, HashMap<String, Rc<TextLayout>>>>,
     count: Cell<usize>,
 }
@@ -123,18 +145,70 @@ impl Fonts {
     }
 }
 
-/// Todo lo que se reutiliza entre un dibujo y otro.
+/// Everything that is reused from one drawing to the next.
 pub struct View {
     fonts: Fonts,
-    /// Iconos de programas. `None` mientras se cargan o si no tienen.
+    /// Program icons. `None` while they load or if they have none.
     icons: HashMap<PathBuf, Option<Icon>>,
-    /// Los que han hecho falta y aún no se han pedido.
+    /// Those that have been needed and not yet requested.
     missing: Vec<PathBuf>,
+    page: Option<Page>,
+}
+
+/// What a preview shows, ready to be drawn.
+struct Page {
+    version: u32,
+    what: Drawn,
+    height: f32,
+}
+
+enum Drawn {
+    Picture(Bitmap, f32),
+    Text(TextLayout),
+    Nothing,
+}
+
+impl Page {
+    fn new(s: &DrawingSession, fonts: &Fonts, p: &Preview) -> Result<Self> {
+        let (what, height) = match &p.glance {
+            Glance::Picture(i, _) => {
+                let (w, h) = (i.width as f32, i.height as f32);
+                let document = p.entry.badge().as_deref() == Some("PDF");
+                // Documents fill the width and scroll; pictures are seen whole.
+                let mut k = PANE / w;
+                if !document {
+                    k = k.min((PANE_HEIGHT - 2.0 * PANE_PAD) / h).min(1.0);
+                }
+                let b = s.create_bitmap(&i.data, i.width, i.height)?;
+                (Drawn::Picture(b, w * k), h * k)
+            }
+            Glance::Text(t) => {
+                let f = if p.entry.kind == Kind::Code {
+                    Font::CodePage
+                } else {
+                    Font::Page
+                };
+                let l = TextLayout::new(t, &fonts.formats[f as usize], PANE, 1e6);
+                let h = l.metrics().height;
+                (Drawn::Text(l), h)
+            }
+            Glance::Loading | Glance::Nothing => (Drawn::Nothing, 0.0),
+        };
+        Ok(Page {
+            version: p.version,
+            what,
+            height,
+        })
+    }
+
+    fn hidden(&self) -> f32 {
+        (self.height + 2.0 * PANE_PAD - PANE_HEIGHT).max(0.0)
+    }
 }
 
 struct Icon {
     pixels: Pixels,
-    /// Copia en la tarjeta gráfica; se vuelve a crear si esta se pierde.
+    /// Copy on the graphics card; it is created again if the card is lost.
     bitmap: Option<Bitmap>,
 }
 
@@ -142,6 +216,8 @@ pub struct Look {
     pub dark: bool,
     pub blurred: bool,
     pub caret: bool,
+    /// The pointer is on the settings button.
+    pub gear: bool,
 }
 
 struct Pen<'a, 'b> {
@@ -169,7 +245,7 @@ impl Pen<'_, '_> {
             .fill_rounded_rect(&RoundedRect::uniform(r, radius), self.color(c));
     }
 
-    /// Rectángulo redondeado con un degradado vertical.
+    /// Rounded rectangle with a vertical gradient.
     fn gradient(&self, r: Rect, radius: f32, top: ColorF, bottom: ColorF) -> Result<()> {
         let stops = [GradientStop::new(0.0, top), GradientStop::new(1.0, bottom)];
         let (a, b) = (Vector2::new(r.left, r.top), Vector2::new(r.left, r.bottom));
@@ -180,7 +256,7 @@ impl Pen<'_, '_> {
     }
 }
 
-/// Parte de `r`, en fracciones de su tamaño.
+/// Part of `r`, in fractions of its size.
 fn part(r: Rect, x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_xywh(
         r.left + r.width() * x,
@@ -235,6 +311,13 @@ impl View {
             symbol(12.0),
             symbol(20.0),
             symbol(9.0),
+            symbol(44.0),
+            line(ui, 20.0)
+                .with_weight(FontWeight::BOLD)
+                .with_alignment(TextAlignment::Center),
+            line(ui, 12.0).with_alignment(TextAlignment::Center),
+            TextFormat::new(ui, 12.5),
+            TextFormat::new(pick(&["Cascadia Mono", "Consolas"]), 11.5),
         ];
         View {
             fonts: Fonts {
@@ -244,6 +327,7 @@ impl View {
             },
             icons: HashMap::new(),
             missing: Vec::new(),
+            page: None,
         }
     }
 
@@ -259,21 +343,27 @@ impl View {
         self.icons.insert(path, icon);
     }
 
-    /// Olvida lo guardado en la tarjeta gráfica.
+    /// Forgets what is kept on the graphics card.
     pub fn device_lost(&mut self) {
         for i in self.icons.values_mut().flatten() {
             i.bitmap = None;
         }
+        self.page = None;
     }
 
-    /// Evita que los iconos vistos ocupen cada vez más.
+    /// How much of the preview does not fit.
+    pub fn page_hidden(&self) -> f32 {
+        self.page.as_ref().map_or(0.0, Page::hidden)
+    }
+
+    /// Keeps the icons seen from taking up more and more.
     pub fn trim(&mut self) {
         if self.icons.len() > 200 {
             self.icons.clear();
         }
     }
 
-    /// Posición del texto más cercana a la coordenada horizontal `x`.
+    /// Text position closest to the horizontal coordinate `x`.
     pub fn caret_at(&self, app: &App, x: f32) -> usize {
         self.fonts
             .layout(app.field.text(), Font::Query, 4000.0, BAR)
@@ -291,43 +381,67 @@ impl View {
         }
     }
 
-    /// Desplazamiento del texto para que se vea el cursor si no cabe entero.
+    /// Text offset so that the caret is visible if the text does not fit.
     fn shift(&self, app: &App) -> f32 {
         let before = &app.field.text()[..app.field.caret()];
-        let room = WIDTH - self.text_x(app) - MARGIN - 4.0;
+        let room = TEXT_END - self.text_x(app) - 4.0;
         (self.fonts.width(before, Font::Query) - room).max(0.0)
     }
 
-    pub fn draw(&mut self, s: &DrawingSession, app: &App, look: &Look) -> Result<()> {
+    pub fn draw(
+        &mut self,
+        s: &DrawingSession,
+        app: &App,
+        panel: Option<&Panel>,
+        look: &Look,
+    ) -> Result<()> {
         let t = if look.dark { DARK } else { LIGHT };
         s.clear(ColorF::TRANSPARENT);
+        match &app.preview {
+            Some(p) if self.page.as_ref().map(|p| p.version) == Some(p.version) => {}
+            Some(p) => self.page = Some(Page::new(s, &self.fonts, p)?),
+            None => self.page = None,
+        }
         let pen = Pen {
             s,
             brush: s.create_solid_brush(t.text)?,
             f: &self.fonts,
         };
-        let h = app.height();
+        let h = panel.map_or_else(|| app.height(), |p| BAR + p.height());
         let all = Rect::from_xywh(0.0, 0.0, WIDTH, h);
         let background = if look.blurred { t.background } else { t.solid };
         pen.round(all, RADIUS, background);
 
-        self.bar(&pen, &t, app, look.caret)?;
-        let list = app.list_height();
+        gear(&pen, &t, look.gear, panel.is_some());
+        let list = if panel.is_some() {
+            0.0
+        } else {
+            self.bar(&pen, &t, app, look.caret)?;
+            app.list_height()
+        };
+        if let Some(p) = panel {
+            settings(&pen, &t, p, app.lang);
+        }
         if list > 0.0 {
             s.fill_rect(
                 &Rect::from_xywh(0.0, BAR - 1.0, WIDTH, 1.0),
                 pen.color(t.line),
             );
             self.list(&pen, &t, app)?;
+            if let (Some(p), Some(page)) = (&app.preview, &self.page) {
+                let icon = self.icons.get(&p.entry.path);
+                let icon = icon.and_then(|i| i.as_ref()?.bitmap.as_ref());
+                preview(&pen, &t, p, page, app.lang, icon)?;
+            }
             if app.foot_height() > 0.0 {
                 self.foot(&pen, &t, app, BAR + list);
             }
         }
-        // El borde va por dentro, porque lo de fuera se recorta.
+        // The border goes inside, because what is outside is clipped.
         let edge = RoundedRect::uniform(Rect::new(0.5, 0.5, WIDTH - 0.5, h - 0.5), RADIUS - 0.5);
         s.draw_rounded_rect(&edge, pen.color(t.border), 1.0);
 
-        // Los iconos que falten se piden una sola vez.
+        // Missing icons are requested only once.
         for (i, top, height) in app.layout() {
             let y = top - app.scroll;
             if y + height > 0.0
@@ -362,13 +476,13 @@ impl View {
             pen.text(&p.name, Font::Name, name, t.text);
         }
 
-        let room = Rect::new(x, 0.0, WIDTH - MARGIN, BAR);
+        let room = Rect::new(x, 0.0, TEXT_END, BAR);
         let text = app.field.text();
         let shift = self.shift(app);
         let layout = pen.f.layout(text, Font::Query, 4000.0, BAR);
         let at = |i: usize| match i {
             0 => 0.0,
-            // El final de un texto se mide desde su último carácter.
+            // The end of a text is measured from its last character.
             i => {
                 let last = text[..i].char_indices().next_back().map_or(0, |c| c.0);
                 layout.caret_bounds(last, true).left
@@ -394,7 +508,7 @@ impl View {
                 pen.s
                     .draw_text_layout(Vector2::new(origin, 0.0), &layout, pen.color(t.text));
                 if let Some(rest) = app.ghost() {
-                    let r = Rect::new(origin + at(text.len()), 0.0, WIDTH - MARGIN, BAR);
+                    let r = Rect::new(origin + at(text.len()), 0.0, TEXT_END, BAR);
                     pen.text(rest, Font::Query, r, t.faint);
                 }
             }
@@ -411,7 +525,8 @@ impl View {
     }
 
     fn list(&self, pen: &Pen, t: &Theme, app: &App) -> Result<()> {
-        let view = Rect::from_xywh(0.0, BAR, WIDTH, app.list_height());
+        let width = app.list_width();
+        let view = Rect::from_xywh(0.0, BAR, width, app.list_height());
         let home = std::env::home_dir();
         let days = Days::now();
         let mut result = Ok(());
@@ -421,9 +536,9 @@ impl View {
                 if y + h < view.top || y > view.bottom {
                     continue;
                 }
-                let r = Rect::from_xywh(PAD, y, WIDTH - 2.0 * PAD, h);
+                let r = Rect::from_xywh(PAD, y, width - 2.0 * PAD, h);
                 let on = i == app.selected;
-                // El texto sobre la fila elegida es siempre blanco.
+                // Text on the selected row is always white.
                 let (main, second) = if on {
                     (ColorF::WHITE, gray(1.0, 0.82))
                 } else {
@@ -438,7 +553,7 @@ impl View {
                 }
                 match &app.rows[i] {
                     Row::Header(title) => {
-                        let r = Rect::new(MARGIN, y + 6.0, WIDTH - MARGIN, r.bottom);
+                        let r = Rect::new(MARGIN, y + 6.0, width - MARGIN, r.bottom);
                         pen.text(title, Font::Header, r, t.secondary);
                     }
                     Row::Note(n) => pen.text(n, Font::Note, r, t.secondary),
@@ -456,6 +571,7 @@ impl View {
                             main,
                             second,
                             compact: app.compact(),
+                            narrow: app.preview.is_some(),
                             home: home.as_deref(),
                             days: &days,
                             lang: app.lang,
@@ -474,7 +590,7 @@ impl View {
             let track = view.height() - 16.0;
             let thumb = (track * view.height() / (view.height() + hidden)).max(28.0);
             let y = view.top + 8.0 + (track - thumb) * app.scroll / hidden;
-            pen.round(Rect::from_xywh(WIDTH - 6.0, y, 3.0, thumb), 1.5, t.faint);
+            pen.round(Rect::from_xywh(width - 6.0, y, 3.0, thumb), 1.5, t.faint);
         }
         result
     }
@@ -512,6 +628,9 @@ impl View {
                 if e.kind != Kind::Setting {
                     hint(&["Ctrl", ENTER_KEY], app.lang.show_in_folder());
                 }
+                if !e.is_folder() && e.is_file() {
+                    hint(&["Ctrl", "Y"], app.lang.preview());
+                }
                 let open = if e.is_folder() {
                     app.lang.enter()
                 } else {
@@ -530,10 +649,10 @@ impl View {
     }
 }
 
-/// Ancho máximo del nombre de la carpeta junto al texto.
+/// Maximum width of the folder name next to the text.
 const CHIP: f32 = 200.0;
 
-/// Días con los que se comparan las fechas.
+/// Days that dates are compared against.
 struct Days {
     today: Option<Local>,
     yesterday: Option<Local>,
@@ -563,6 +682,8 @@ struct Line<'a> {
     main: ColorF,
     second: ColorF,
     compact: bool,
+    /// Next to a preview, which already says the size and the date.
+    narrow: bool,
     home: Option<&'a std::path::Path>,
     days: &'a Days,
     lang: Lang,
@@ -572,7 +693,7 @@ struct Line<'a> {
 fn entry(pen: &Pen, e: &Entry, l: &Line, bitmap: Option<&Bitmap>) -> Result<()> {
     let (y, h) = (l.r.top, l.r.height());
     let side = if l.compact { 22.0 } else { 32.0 };
-    // Centrado en la misma columna en las dos vistas.
+    // Centred on the same column in both views.
     let icon = Rect::from_xywh(MARGIN + 14.0 - side / 2.0, y + (h - side) / 2.0, side, side);
     draw_icon(pen, e, icon, bitmap)?;
 
@@ -580,7 +701,7 @@ fn entry(pen: &Pen, e: &Entry, l: &Line, bitmap: Option<&Bitmap>) -> Result<()> 
     let date = l.days.show(l.lang, e.modified).unwrap_or_default();
     let size = e.size.map(|s| l.lang.size(s)).unwrap_or_default();
     if l.compact {
-        if l.at_home {
+        if l.at_home || l.narrow {
             pen.text(
                 &e.name,
                 Font::Name,
@@ -604,7 +725,7 @@ fn entry(pen: &Pen, e: &Entry, l: &Line, bitmap: Option<&Bitmap>) -> Result<()> 
         let r = Rect::new(left, y, right - 226.0, y + h);
         pen.text(&e.name, Font::Name, r, l.main);
     } else {
-        let edge = right - 130.0;
+        let edge = if l.narrow { right } else { right - 130.0 };
         let place = match e.kind {
             Kind::Setting => l.lang.setting().into(),
             Kind::App if !e.is_file() => l.lang.application().into(),
@@ -628,6 +749,9 @@ fn entry(pen: &Pen, e: &Entry, l: &Line, bitmap: Option<&Bitmap>) -> Result<()> 
             Rect::new(left, top, edge, top + 17.0),
             l.second,
         );
+        if l.narrow {
+            return Ok(());
+        }
         pen.text(
             &date,
             Font::Right,
@@ -644,12 +768,214 @@ fn entry(pen: &Pen, e: &Entry, l: &Line, bitmap: Option<&Bitmap>) -> Result<()> 
     Ok(())
 }
 
-// Símbolos de Segoe Fluent Icons, iguales en Segoe MDL2 Assets (Windows 10).
+// Segoe Fluent Icons symbols, the same in Segoe MDL2 Assets (Windows 10).
 const SEARCH: &str = "\u{E721}";
 const ENTER_KEY: &str = "\u{E751}";
 const CALCULATOR: &str = "\u{E8EF}";
+const GEAR: &str = "\u{E713}";
+const BACK: &str = "\u{E72B}";
+const PREVIOUS: &str = "\u{E76B}";
+const NEXT: &str = "\u{E76C}";
 
-/// Dibuja el icono de un archivo en el cuadrado `r`.
+/// Button that opens and closes the settings.
+fn gear(pen: &Pen, t: &Theme, hover: bool, open: bool) {
+    let r = Rect::from_xywh(WIDTH - 50.0, 13.0, 38.0, BAR - 26.0);
+    if open {
+        pen.round(r, 10.0, t.accent);
+    } else if hover {
+        pen.round(r, 10.0, t.chip);
+    }
+    let c = if open { ColorF::WHITE } else { t.secondary };
+    pen.text(GEAR, Font::BigGlyph, r, c);
+}
+
+fn preview(
+    pen: &Pen,
+    t: &Theme,
+    p: &Preview,
+    page: &Page,
+    lang: Lang,
+    icon: Option<&Bitmap>,
+) -> Result<()> {
+    let line = Rect::from_xywh(NARROW, BAR, 1.0, LIST);
+    pen.s.fill_rect(&line, pen.color(t.line));
+    let view = Rect::from_xywh(NARROW + 1.0, BAR, WIDTH - NARROW - 1.0, PANE_HEIGHT);
+    let x = NARROW + PANE_PAD;
+    let hidden = page.hidden();
+    let scroll = p.scroll.clamp(0.0, hidden);
+    let mut result = Ok(());
+    pen.s.with_clip(&view, || match &page.what {
+        Drawn::Picture(b, w) => {
+            let free = (PANE_HEIGHT - page.height).max(2.0 * PANE_PAD) / 2.0;
+            let y = BAR + free - scroll;
+            let r = Rect::from_xywh(x + (PANE - w) / 2.0, y, *w, page.height);
+            pen.s.draw_bitmap(b, &r, 1.0);
+            pen.s.draw_rect(&r, pen.color(t.line), 1.0);
+        }
+        Drawn::Text(l) => {
+            let at = Vector2::new(x, BAR + PANE_PAD - scroll);
+            pen.s.draw_text_layout(at, l, pen.color(t.text));
+        }
+        Drawn::Nothing if p.glance == Glance::Nothing => {
+            let middle = BAR + PANE_HEIGHT / 2.0;
+            let r = Rect::from_xywh(x + PANE / 2.0 - 56.0, middle - 70.0, 112.0, 112.0);
+            result = draw_icon(pen, &p.entry, r, icon);
+            if p.entry.is_file() && !p.entry.is_folder() {
+                let r = Rect::from_xywh(x, middle + 58.0, PANE, 20.0);
+                pen.text(lang.no_preview(), Font::Centered, r, t.faint);
+            }
+        }
+        Drawn::Nothing => {}
+    });
+    result?;
+    if hidden > 0.0 {
+        let track = PANE_HEIGHT - 16.0;
+        let thumb = (track * PANE_HEIGHT / (PANE_HEIGHT + hidden)).max(28.0);
+        let y = BAR + 8.0 + (track - thumb) * scroll / hidden;
+        pen.round(Rect::from_xywh(WIDTH - 6.0, y, 3.0, thumb), 1.5, t.faint);
+    }
+
+    let top = BAR + PANE_HEIGHT;
+    let line = Rect::from_xywh(NARROW, top, WIDTH - NARROW, 1.0);
+    pen.s.fill_rect(&line, pen.color(t.line));
+    let mut right = WIDTH - 12.0;
+    if p.pages() > 1 {
+        let y = top + (INFO - PAGER) / 2.0;
+        let next = Rect::from_xywh(right - PAGER, y, PAGER, PAGER);
+        let back = Rect::from_xywh(next.left - PAGER_GAP - PAGER, y, PAGER, PAGER);
+        for (r, glyph, on) in [
+            (back, PREVIOUS, p.page > 0),
+            (next, NEXT, p.page + 1 < p.pages()),
+        ] {
+            pen.round(r, 7.0, t.chip);
+            pen.text(glyph, Font::Glyph, r, if on { t.text } else { t.faint });
+        }
+        let r = Rect::new(back.right, y, next.left, y + PAGER);
+        let n = format!("{} / {}", p.page + 1, p.pages());
+        pen.text(&n, Font::Centered, r, t.secondary);
+        right = back.left - 10.0;
+    }
+    let e = &p.entry;
+    let r = Rect::from_xywh(x, top + 11.0, right - x, 20.0);
+    pen.text(&e.name, Font::Name, r, t.text);
+    let kind = match e.kind {
+        Kind::Drive => lang.disk().to_owned(),
+        Kind::Folder => lang.folder().to_owned(),
+        Kind::App => lang.application().to_owned(),
+        Kind::Setting => lang.setting().to_owned(),
+        _ => e.badge().unwrap_or_default(),
+    };
+    let size = e.size.map(|s| lang.size(s)).unwrap_or_default();
+    let date = Days::now().show(lang, e.modified).unwrap_or_default();
+    let all: Vec<String> = [kind, size, date]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect();
+    let r = Rect::from_xywh(x, top + 31.0, right - x, 18.0);
+    pen.text(&all.join("  ·  "), Font::Small, r, t.secondary);
+    Ok(())
+}
+
+fn settings(pen: &Pen, t: &Theme, p: &Panel, lang: Lang) {
+    let icon = Rect::from_xywh(MARGIN, 0.0, 24.0, BAR);
+    pen.text(BACK, Font::BigGlyph, icon, t.secondary);
+    let title = Rect::new(TEXT_X, 0.0, TEXT_END, BAR);
+    pen.text(lang.settings(), Font::Query, title, t.text);
+    let line = Rect::from_xywh(0.0, BAR - 1.0, WIDTH, 1.0);
+    pen.s.fill_rect(&line, pen.color(t.line));
+
+    let view = Rect::from_xywh(0.0, BAR, WIDTH, p.height());
+    pen.s.with_clip(&view, || {
+        for (i, top, h) in p.layout() {
+            let y = BAR + top - p.scroll;
+            if y + h < view.top || y > view.bottom {
+                continue;
+            }
+            let l = &p.lines[i];
+            if l.what == What::Title {
+                let r = Rect::new(MARGIN, y + 10.0, EDGE, y + h);
+                pen.text(&l.label, Font::Header, r, t.secondary);
+                continue;
+            }
+            let r = Rect::from_xywh(PAD, y + 1.0, WIDTH - 2.0 * PAD, h - 2.0);
+            if i == p.selected {
+                pen.round(r, 10.0, t.chip);
+            } else if p.hover == Some(i) {
+                pen.round(r, 10.0, t.hover);
+            }
+            let edge = control(
+                pen,
+                t,
+                &l.control,
+                y + h / 2.0,
+                l.what == What::Shortcut && p.capturing,
+            );
+            let (left, right) = (MARGIN + 4.0, edge - 12.0);
+            if l.note.is_empty() {
+                pen.text(
+                    &l.label,
+                    Font::Name,
+                    Rect::new(left, y, right, y + h),
+                    t.text,
+                );
+            } else {
+                let r = Rect::new(left, y + 8.0, right, y + 28.0);
+                pen.text(&l.label, Font::Name, r, t.text);
+                let r = Rect::new(left, y + 28.0, right, y + 46.0);
+                pen.text(l.note, Font::Small, r, t.secondary);
+            }
+        }
+    });
+    let hidden = p.max_scroll();
+    if hidden > 0.0 {
+        let track = view.height() - 16.0;
+        let thumb = (track * view.height() / (view.height() + hidden)).max(28.0);
+        let y = view.top + 8.0 + (track - thumb) * p.scroll / hidden;
+        pen.round(Rect::from_xywh(WIDTH - 6.0, y, 3.0, thumb), 1.5, t.faint);
+    }
+}
+
+/// Draws a control at the right end, centred at `y`, and returns where it starts.
+fn control(pen: &Pen, t: &Theme, c: &Control, y: f32, active: bool) -> f32 {
+    match c {
+        Control::None => EDGE,
+        Control::Switch(on) => {
+            let r = Rect::from_xywh(EDGE - 40.0, y - 11.0, 40.0, 22.0);
+            pen.round(r, 11.0, if *on { t.accent } else { t.faint });
+            let x = if *on { r.right - 11.0 } else { r.left + 11.0 };
+            let knob = Ellipse::circle(Vector2::new(x, y), 9.0);
+            pen.s.fill_ellipse(&knob, pen.color(ColorF::WHITE));
+            r.left
+        }
+        Control::Choice(options, now) => {
+            let left = EDGE - SEGMENT * options.len() as f32;
+            pen.round(Rect::new(left, y - 14.0, EDGE, y + 14.0), 8.0, t.chip);
+            for (i, o) in options.iter().enumerate() {
+                let r = Rect::from_xywh(left + SEGMENT * i as f32, y - 14.0, SEGMENT, 28.0);
+                let on = i == *now;
+                if on {
+                    pen.round(r, 8.0, t.accent);
+                }
+                pen.text(
+                    o,
+                    Font::Centered,
+                    r,
+                    if on { ColorF::WHITE } else { t.text },
+                );
+            }
+            left
+        }
+        Control::Button(text) => {
+            let r = Rect::new(EDGE - BUTTON, y - 14.0, EDGE, y + 14.0);
+            pen.round(r, 8.0, if active { t.accent } else { t.chip });
+            let c = if active { ColorF::WHITE } else { t.text };
+            pen.text(text, Font::Centered, r, c);
+            r.left
+        }
+    }
+}
+
+/// Draws the icon of a file in the square `r`.
 fn draw_icon(pen: &Pen, e: &Entry, r: Rect, bitmap: Option<&Bitmap>) -> Result<()> {
     if let Some(b) = bitmap {
         pen.s.draw_bitmap(b, &r, 1.0);
@@ -673,10 +999,10 @@ fn draw_icon(pen: &Pen, e: &Entry, r: Rect, bitmap: Option<&Bitmap>) -> Result<(
 fn tile(pen: &Pen, r: Rect, top: u32, bottom: u32, glyph: &str) -> Result<()> {
     let body = part(r, 0.04, 0.04, 0.92, 0.92);
     pen.gradient(body, r.width() * 0.22, rgb(top), rgb(bottom))?;
-    let f = if r.width() < 28.0 {
-        Font::Glyph
-    } else {
-        Font::BigGlyph
+    let f = match r.width() {
+        ..28.0 => Font::Glyph,
+        28.0..80.0 => Font::BigGlyph,
+        _ => Font::HugeGlyph,
     };
     pen.text(glyph, f, body, ColorF::WHITE);
     Ok(())
@@ -684,7 +1010,7 @@ fn tile(pen: &Pen, r: Rect, top: u32, bottom: u32, glyph: &str) -> Result<()> {
 
 fn folder(pen: &Pen, r: Rect, known: Option<Known>) -> Result<()> {
     let k = r.width() * 0.09;
-    // Pestaña y parte trasera, más oscuras, y delante la tapa.
+    // Tab and back, darker, and the front cover over them.
     pen.round(part(r, 0.03, 0.12, 0.44, 0.30), k, rgb(0x2F93E0));
     pen.round(part(r, 0.03, 0.20, 0.94, 0.60), k, rgb(0x2F93E0));
     let front = part(r, 0.03, 0.29, 0.94, 0.58);
@@ -699,10 +1025,10 @@ fn folder(pen: &Pen, r: Rect, known: Option<Known>) -> Result<()> {
         Some(Known::Pictures) => "\u{E8B9}",
         Some(Known::Videos) => "\u{E714}",
     };
-    let f = if r.width() < 28.0 {
-        Font::TinyGlyph
-    } else {
-        Font::Glyph
+    let f = match r.width() {
+        ..28.0 => Font::TinyGlyph,
+        28.0..80.0 => Font::Glyph,
+        _ => Font::HugeGlyph,
     };
     pen.text(glyph, f, front, rgb(0x1D6FB8));
     Ok(())
@@ -741,10 +1067,15 @@ fn page(pen: &Pen, r: Rect, e: &Entry) {
         (Kind::Archive, _) => 0x9A7430,
         _ => 0x6B6B70,
     };
-    // En los iconos pequeños la extensión no se leería.
+    // On small icons the extension would not be readable.
     if r.width() < 28.0 {
         pen.round(part(r, 0.24, 0.62, 0.52, 0.20), 1.0, rgb(ink));
     } else {
-        pen.text(&ext, Font::Badge, part(r, 0.10, 0.58, 0.80, 0.32), rgb(ink));
+        let f = if r.width() < 80.0 {
+            Font::Badge
+        } else {
+            Font::BigBadge
+        };
+        pen.text(&ext, f, part(r, 0.10, 0.58, 0.80, 0.32), rgb(ink));
     }
 }

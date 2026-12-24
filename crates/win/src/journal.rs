@@ -1,4 +1,4 @@
-//! Diario de cambios de NTFS (USN Journal).
+//! NTFS change journal (USN Journal).
 
 use crate::event::{Event, run};
 use crate::raw;
@@ -17,9 +17,9 @@ use windows::Win32::System::Ioctl::{
     FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL, READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0,
 };
 
-/// Cambios que afectan al índice: contenido, creación, borrado, nombre, enlaces,
-/// atributos, permisos y puntos de análisis. Quedan fuera los flujos con nombre
-/// y los atributos extendidos.
+/// Changes that affect the index: content, creation, deletion, name, links,
+/// attributes, permissions and reparse points. Named streams and extended
+/// attributes are left out.
 const REASONS: u32 =
     0x1 | 0x2 | 0x4 | 0x100 | 0x200 | 0x800 | 0x1000 | 0x2000 | 0x8000 | 0x1_0000 | 0x10_0000;
 
@@ -33,10 +33,10 @@ pub struct Info {
 
 #[derive(Debug)]
 pub enum Error {
-    /// El diario se recreó o ya descartó los cambios que faltaban: hay que
-    /// indexar de nuevo.
+    /// The journal was recreated or already discarded the missing changes: it has
+    /// to be indexed again.
     Lost,
-    /// El volumen no tiene diario activo.
+    /// The volume has no active journal.
     Inactive,
     Stopped,
     Io(io::Error),
@@ -48,7 +48,7 @@ impl From<io::Error> for Error {
         if e.kind() == io::ErrorKind::Interrupted {
             Error::Stopped
         } else if is(ERROR_JOURNAL_ENTRY_DELETED) || is(ERROR_INVALID_PARAMETER) {
-            // Un identificador de diario que ya no existe da «parámetro no válido».
+            // A journal ID that no longer exists gives "invalid parameter".
             Error::Lost
         } else if is(ERROR_JOURNAL_NOT_ACTIVE) || is(ERROR_JOURNAL_DELETE_IN_PROGRESS) {
             Error::Inactive
@@ -69,7 +69,7 @@ impl Journal {
             .read(true)
             .custom_flags(FILE_FLAG_OVERLAPPED.0)
             .open(format!(r"\\.\{letter}:"))?;
-        // 64 KiB, en palabras de 8 bytes para que los registros queden alineados.
+        // 64 KiB, in 8-byte words so that the records stay aligned.
         Ok(Journal {
             volume,
             buf: vec![0; 8 * 1024],
@@ -80,8 +80,8 @@ impl Journal {
         let mut d = USN_JOURNAL_DATA_V0::default();
         let never = Event::new()?;
         run(&self.volume, &never, None, |ov| {
-            // SAFETY: `d` tiene el tamaño indicado y `run` no regresa hasta que
-            // termina la operación.
+            // SAFETY: `d` has the stated size and `run` does not return until the
+            // operation finishes.
             unsafe {
                 DeviceIoControl(
                     raw(&self.volume),
@@ -103,9 +103,9 @@ impl Journal {
         })
     }
 
-    /// Lee los cambios a partir de `from` y añade a `out` los números de registro
-    /// afectados. Devuelve la posición siguiente. Con `wait`, si no hay cambios
-    /// duerme hasta que los haya, hasta `stop` o hasta que venza el plazo.
+    /// Reads the changes from `from` on and appends to `out` the affected record
+    /// numbers. Returns the next position. With `wait`, if there are no changes it
+    /// sleeps until there are, until `stop` or until the time limit expires.
     pub fn read(
         &mut self,
         id: u64,
@@ -125,8 +125,8 @@ impl Journal {
         let size = size_of_val(self.buf.as_slice()) as u32;
         let ptr = self.buf.as_mut_ptr();
         let r = run(&self.volume, stop, wait, |ov| {
-            // SAFETY: `ask` y el búfer viven y no se usan hasta que `run` regresa,
-            // y los tamaños son los reales.
+            // SAFETY: `ask` and the buffer live and are not used until `run` returns, and
+            // the sizes are the real ones.
             unsafe {
                 DeviceIoControl(
                     raw(&self.volume),
@@ -144,8 +144,8 @@ impl Journal {
             Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok(from),
             r => r?,
         };
-        // SAFETY: el búfer tiene `size` bytes inicializados, `n` no lo supera y
-        // u8 no exige alineación.
+        // SAFETY: the buffer has `size` initialized bytes, `n` does not exceed it and
+        // u8 requires no alignment.
         let bytes = unsafe {
             std::slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), n.min(size as usize))
         };
@@ -157,21 +157,21 @@ impl Journal {
 mod tests {
     use super::*;
 
-    /// Solo lee el diario: no lo modifica.
+    /// Only reads the journal: it does not modify it.
     #[test]
-    #[ignore = "requiere administrador"]
-    fn detecta_un_diario_recreado_o_desbordado() {
+    #[ignore = "requires administrator"]
+    fn detects_a_recreated_or_overflowed_journal() {
         let mut j = Journal::open('C').unwrap();
         let info = j.info().unwrap();
         let (stop, mut out) = (Event::new().unwrap(), Vec::new());
-        assert!(info.first > 1, "el diario aún no ha descartado nada");
-        // Una posición que el diario ya descartó.
+        assert!(info.first > 1, "the journal has not discarded anything yet");
+        // A position that the journal has already discarded.
         let r = j.read(info.id, 1, None, &stop, &mut out);
         assert!(matches!(r, Err(Error::Lost)), "{r:?}");
-        // El identificador de un diario anterior.
+        // The ID of an earlier journal.
         let r = j.read(info.id ^ 1, info.next, None, &stop, &mut out);
         assert!(matches!(r, Err(Error::Lost)), "{r:?}");
-        // Desde el principio de lo que conserva.
+        // From the start of what it keeps.
         assert!(j.read(info.id, 0, None, &stop, &mut out).unwrap() >= info.first);
         assert!(!out.is_empty());
         stop.set();

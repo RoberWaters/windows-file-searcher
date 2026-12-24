@@ -1,11 +1,11 @@
-//! Lectura directa de la tabla maestra de archivos (`$MFT`) de un volumen NTFS.
+//! Direct reading of the master file table (`$MFT`) of an NTFS volume.
 //!
-//! La MFT es una lista de registros de tamaño fijo. Se lee en bloques grandes y
-//! en paralelo, y cada hilo analiza su bloque sin compartir estado. Después se
-//! unen los bloques y se resuelven los padres.
+//! The MFT is a list of fixed-size records. It is read in large blocks and in
+//! parallel, and each thread parses its block without sharing state. Then the
+//! blocks are joined and the parents resolved.
 //!
-//! Todo lo leído se trata como no fiable: un registro mal formado se descarta,
-//! nunca provoca un pánico.
+//! Everything read is treated as untrusted: a malformed record is discarded,
+//! it never causes a panic.
 
 use crate::index::{FileState, Index, Meta, NONE, Segment, flags};
 use crate::walk::attribute_flags;
@@ -13,20 +13,20 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 use std::io;
 
-/// Origen de bytes con lectura posicional: un volumen, o una imagen en pruebas.
+/// Source of bytes with positional reads: a volume, or an image in tests.
 pub trait ReadAt: Sync {
-    /// Llena `buf`. En un volumen, `offset` y la longitud deben ser múltiplos
-    /// del tamaño de sector.
+    /// Fills `buf`. On a volume, `offset` and the length must be multiples of the
+    /// sector size.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()>;
 }
 
-/// Volumen abierto en bruto. Requiere permisos de administrador.
+/// Volume opened raw. Requires administrator rights.
 #[cfg(windows)]
 pub struct Volume(std::fs::File);
 
 #[cfg(windows)]
 impl Volume {
-    /// `letter` es la letra de unidad, sin dos puntos.
+    /// `letter` is the drive letter, without the colon.
     pub fn open(letter: char) -> io::Result<Self> {
         std::fs::File::open(format!(r"\\.\{letter}:")).map(Volume)
     }
@@ -34,7 +34,7 @@ impl Volume {
 
 #[cfg(windows)]
 impl Volume {
-    /// Archivo subyacente, para las operaciones propias de Windows.
+    /// Underlying file, for Windows-specific operations.
     pub fn file(&self) -> &std::fs::File {
         &self.0
     }
@@ -61,9 +61,9 @@ impl ReadAt for Volume {
 pub struct ScanStats {
     pub mft_bytes: u64,
     pub records: u64,
-    /// Entradas sin una cadena de carpetas hasta la raíz.
+    /// Entries without a chain of folders up to the root.
     pub orphans: usize,
-    /// Registros que seguían a medio escribir tras varios intentos.
+    /// Records that were still half-written after several attempts.
     pub torn: usize,
     pub read_and_parse: std::time::Duration,
     pub assemble: std::time::Duration,
@@ -71,7 +71,7 @@ pub struct ScanStats {
 
 const CHUNK: u64 = 2 << 20;
 const ROOT: u32 = 5;
-/// Los registros 0-15 describen el propio sistema de archivos.
+/// Records 0-15 describe the file system itself.
 const FIRST_USER_RECORD: u64 = 16;
 
 fn bad(what: &str) -> io::Error {
@@ -94,7 +94,7 @@ fn u64_at(b: &[u8], o: usize) -> Option<u64> {
     ))
 }
 
-/// Referencia de archivo: 48 bits de registro y 16 de secuencia.
+/// File reference: 48 bits of record number and 16 of sequence.
 fn split_ref(r: u64) -> (u64, u16) {
     (r & 0xFFFF_FFFF_FFFF, (r >> 48) as u16)
 }
@@ -109,10 +109,10 @@ fn geometry(vol: &dyn ReadAt) -> io::Result<Geometry> {
     let mut b = vec![0u8; 4096];
     vol.read_at(0, &mut b)?;
     if &b[3..11] != b"NTFS    " {
-        return Err(bad("el volumen no es NTFS"));
+        return Err(bad("the volume is not NTFS"));
     }
     let sector = u64::from(u16::from_le_bytes([b[0x0B], b[0x0C]]));
-    // Los valores negativos expresan una potencia de dos.
+    // Negative values express a power of two.
     let per_cluster = match b[0x0D] {
         n @ 0..=0x80 => u64::from(n),
         n => 1u64.checked_shl(256 - u32::from(n)).unwrap_or(0),
@@ -130,7 +130,7 @@ fn geometry(vol: &dyn ReadAt) -> io::Result<Geometry> {
         && (1024..=65536).contains(&record)
         && record.is_power_of_two();
     let mft_offset = lcn.checked_mul(cluster).filter(|o| *o != 0 && valid);
-    let mft_offset = mft_offset.ok_or_else(|| bad("sector de arranque no válido"))?;
+    let mft_offset = mft_offset.ok_or_else(|| bad("invalid boot sector"))?;
     Ok(Geometry {
         cluster,
         record: record as usize,
@@ -138,7 +138,7 @@ fn geometry(vol: &dyn ReadAt) -> io::Result<Geometry> {
     })
 }
 
-/// Tramo contiguo: posición lógica, posición en el volumen y longitud, en bytes.
+/// Contiguous run: logical position, position on the volume and length, in bytes.
 #[derive(Clone, Copy, Debug)]
 struct Extent {
     logical: u64,
@@ -146,7 +146,7 @@ struct Extent {
     len: u64,
 }
 
-/// Descodifica una lista de tramos NTFS que empieza en el clúster lógico `vcn`.
+/// Decodes an NTFS run list that starts at logical cluster `vcn`.
 fn decode_runs(mut b: &[u8], mut vcn: u64, cluster: u64) -> Option<Vec<Extent>> {
     let mut out = Vec::new();
     let mut lcn = 0i64;
@@ -176,7 +176,7 @@ fn decode_runs(mut b: &[u8], mut vcn: u64, cluster: u64) -> Option<Vec<Extent>> 
     Some(out)
 }
 
-/// Lee `buf` desde una posición lógica que puede cruzar varios tramos.
+/// Reads `buf` from a logical position that may span several runs.
 fn read_logical(
     vol: &dyn ReadAt,
     extents: &[Extent],
@@ -189,7 +189,7 @@ fn read_logical(
             .checked_sub(1)
             .map(|i| extents[i])
             .filter(|e| pos - e.logical < e.len)
-            .ok_or_else(|| bad("la MFT tiene un hueco"))?;
+            .ok_or_else(|| bad("the MFT has a gap"))?;
         let inside = pos - e.logical;
         let n = (e.len - inside).min(buf.len() as u64) as usize;
         let (now, later) = buf.split_at_mut(n);
@@ -206,8 +206,8 @@ enum Checked {
     Ready,
 }
 
-/// NTFS sustituye los dos últimos bytes de cada 512 por un contador para
-/// detectar escrituras incompletas. Aquí se comprueban y se restauran.
+/// NTFS replaces the last two bytes of every 512 with a counter to detect
+/// incomplete writes. Here they are checked and restored.
 fn fix_up(rec: &mut [u8]) -> Checked {
     if !rec.starts_with(b"FILE") {
         return Checked::Unused;
@@ -261,7 +261,7 @@ impl<'a> Attribute<'a> {
         decode_runs(self.body.get(at..)?, vcn, cluster)
     }
 
-    /// Tamaño del contenido. Solo lo indica el primer fragmento.
+    /// Size of the content. Only the first fragment states it.
     fn data_size(&self) -> Option<u64> {
         match self.start_vcn() {
             None => u32_at(self.body, 0x10).map(u64::from),
@@ -300,7 +300,7 @@ fn attribute_list(vol: &dyn ReadAt, a: &Attribute, cluster: u64) -> io::Result<V
     if let Some(b) = a.resident() {
         return Ok(b.to_vec());
     }
-    let invalid = || bad("lista de atributos no válida");
+    let invalid = || bad("invalid attribute list");
     let runs = a.runs(cluster).ok_or_else(invalid)?;
     let len = a
         .data_size()
@@ -312,7 +312,7 @@ fn attribute_list(vol: &dyn ReadAt, a: &Attribute, cluster: u64) -> io::Result<V
     Ok(list)
 }
 
-/// Tipo de cada atributo, si tiene nombre y en qué registro está.
+/// Type of each attribute, whether it is named and which record it is in.
 fn list_entries(mut e: &[u8]) -> impl Iterator<Item = (u32, bool, u64)> + '_ {
     std::iter::from_fn(move || {
         let (kind, len) = (u32_at(e, 0)?, u16_at(e, 4)? as usize);
@@ -325,9 +325,9 @@ fn list_entries(mut e: &[u8]) -> impl Iterator<Item = (u32, bool, u64)> + '_ {
     })
 }
 
-/// Tramos y longitud de la propia MFT, a partir de su registro 0.
+/// Runs and length of the MFT itself, from its record 0.
 fn locate_mft(vol: &dyn ReadAt, g: &Geometry) -> io::Result<(Vec<Extent>, u64)> {
-    let invalid = || bad("registro 0 no válido");
+    let invalid = || bad("invalid record 0");
     let mut rec = vec![0u8; g.record.max(4096)];
     vol.read_at(g.mft_offset, &mut rec)?;
     rec.truncate(g.record);
@@ -345,8 +345,8 @@ fn locate_mft(vol: &dyn ReadAt, g: &Geometry) -> io::Result<(Vec<Extent>, u64)> 
             list = attribute_list(vol, &a, g.cluster)?;
         }
     }
-    // Una MFT muy fragmentada reparte sus tramos entre otros registros, que
-    // están en la parte ya conocida.
+    // A very fragmented MFT spreads its runs across other records, which are in
+    // the part already known.
     let mut others = Vec::new();
     for (kind, named, target) in list_entries(&list) {
         if kind == DATA && !named && target != 0 && !others.contains(&target) {
@@ -366,7 +366,7 @@ fn locate_mft(vol: &dyn ReadAt, g: &Geometry) -> io::Result<(Vec<Extent>, u64)> 
     Ok((extents, size))
 }
 
-/// Lee un registro suelto, con reintentos si se estaba escribiendo.
+/// Reads a single record, retrying if it was being written.
 fn read_record(
     vol: &dyn ReadAt,
     extents: &[Extent],
@@ -376,7 +376,7 @@ fn read_record(
     let block = g.record.max(4096) as u64;
     let pos = number
         .checked_mul(g.record as u64)
-        .ok_or_else(|| bad("número de registro"))?;
+        .ok_or_else(|| bad("record number"))?;
     let start = pos / block * block;
     for _ in 0..5 {
         let mut b = vec![0u8; block as usize];
@@ -392,7 +392,7 @@ fn read_record(
     Ok(None)
 }
 
-/// Datos de un archivo repartido entre varios registros.
+/// Data of a file spread across several records.
 #[derive(Clone, Copy, Default)]
 struct Split {
     flags: u8,
@@ -403,11 +403,11 @@ struct Split {
 #[derive(Default)]
 struct Parsed {
     seg: Segment,
-    /// Secuencia de cada registro base en uso; 0 si no lo está.
+    /// Sequence of each base record in use; 0 if it is not.
     seq: Vec<u16>,
-    /// Secuencia que cada entrada espera de su padre.
+    /// Sequence that each entry expects of its parent.
     parent_seq: Vec<u16>,
-    /// Entradas de archivos repartidos, con la secuencia de su registro base.
+    /// Entries of split files, with the sequence of their base record.
     split_entries: Vec<(u32, u16)>,
     split_bases: Vec<(u32, Split)>,
     split_sizes: Vec<(u32, u16, u64)>,
@@ -415,7 +415,7 @@ struct Parsed {
     name: Vec<u16>,
 }
 
-/// Pasa de intervalos de 100 ns desde 1601 a segundos desde 1970.
+/// Converts 100 ns intervals since 1601 to seconds since 1970.
 fn unix_time(t: u64) -> u32 {
     (t / 10_000_000)
         .saturating_sub(11_644_473_600)
@@ -450,10 +450,10 @@ impl Parsed {
                 STANDARD_INFORMATION => {
                     if let Some(b) = a.resident() {
                         info.mtime = unix_time(u64_at(b, 8).unwrap_or(0));
-                        // El bit de carpeta se toma de la cabecera del registro.
+                        // The folder bit is taken from the record header.
                         let attrs = u32_at(b, 0x20).unwrap_or(0);
                         info.flags |= attribute_flags(attrs) & !flags::DIR;
-                        // En las carpetas interesa quién puede abrirlas, no su tamaño.
+                        // For folders what matters is who can open them, not their size.
                         if info.flags & flags::DIR != 0 {
                             info.size = Some(u64::from(security_id(b, owner)));
                         }
@@ -468,7 +468,7 @@ impl Parsed {
             let Some(b) = a.resident().filter(|b| b.len() >= 0x42) else {
                 continue;
             };
-            // 2 es el alias corto de MS-DOS de un nombre que ya aparece aparte.
+            // 2 is the short MS-DOS alias of a name that already appears separately.
             if b[0x41] == 2 {
                 continue;
             }
@@ -527,21 +527,21 @@ impl Parsed {
     }
 }
 
-/// Construye el índice completo de un volumen NTFS. `root` es, por ejemplo, `C:\`.
+/// Builds the full index of an NTFS volume. `root` is, for example, `C:\`.
 pub fn scan(vol: &dyn ReadAt, root: &str) -> io::Result<(Index, ScanStats)> {
     let t0 = std::time::Instant::now();
     let g = geometry(vol)?;
     let (extents, size) = locate_mft(vol, &g)?;
     let size = size / g.record as u64 * g.record as u64;
     if size / g.record as u64 >= u64::from(NONE) {
-        return Err(bad("demasiados registros"));
+        return Err(bad("too many records"));
     }
     let chunks: Vec<u64> = (0..size).step_by(CHUNK as usize).collect();
     let mut parsed = chunks
         .par_iter()
         .map_init(Vec::new, |buf, &at| -> io::Result<Parsed> {
             let len = CHUNK.min(size - at) as usize;
-            // La última lectura se redondea al clúster, que siempre está asignado.
+            // The last read is rounded up to the cluster, which is always allocated.
             buf.resize(len.next_multiple_of(g.cluster.max(4096) as usize), 0);
             read_logical(vol, &extents, at, buf)?;
             Ok(Parsed::chunk(
@@ -557,7 +557,7 @@ pub fn scan(vol: &dyn ReadAt, root: &str) -> io::Result<(Index, ScanStats)> {
         records: size / g.record as u64,
         ..ScanStats::default()
     };
-    // Los registros a medio escribir se releen al final.
+    // Half-written records are reread at the end.
     let per_chunk = CHUNK / g.record as u64;
     for number in parsed
         .iter_mut()
@@ -634,9 +634,9 @@ fn assemble(root: &str, mut parsed: Vec<Parsed>, stats: &mut ScanStats) -> io::R
     }
 
     let root_id = ix.first(ROOT).filter(|r| ix.is_dir(*r));
-    let root_id = root_id.ok_or_else(|| bad("no se encontró la carpeta raíz"))?;
+    let root_id = root_id.ok_or_else(|| bad("root folder not found"))?;
     for i in 0..ix.len() {
-        // Si la secuencia no coincide, ese registro pertenece ya a otra carpeta.
+        // If the sequence does not match, that record now belongs to another folder.
         let p = ix.parent[i];
         if !seq_ok(p, parent_seq[i]) || !ix.first(p).is_some_and(|d| ix.is_dir(d)) {
             ix.parent[i] = NONE;
@@ -650,19 +650,19 @@ fn assemble(root: &str, mut parsed: Vec<Parsed>, stats: &mut ScanStats) -> io::R
     Ok(ix)
 }
 
-/// Volumen que además entrega registros sueltos y actualizados de la MFT.
+/// Volume that also delivers single, up-to-date records from the MFT.
 pub trait RecordSource: ReadAt {
-    /// Registro en uso con ese número, o `None` si está libre.
+    /// In-use record with that number, or `None` if it is free.
     fn record(&self, number: u64) -> io::Result<Option<Vec<u8>>>;
 }
 
-/// Tamaño de clúster del volumen, necesario para [`read_file`].
+/// Cluster size of the volume, needed for [`read_file`].
 pub fn cluster_size(vol: &dyn ReadAt) -> io::Result<u64> {
     geometry(vol).map(|g| g.cluster)
 }
 
-/// Lee el estado actual de un archivo o carpeta. Devuelve `None` si ya no
-/// existe o si el registro es interno de NTFS.
+/// Reads the current state of a file or folder. Returns `None` if it no longer
+/// exists or if the record is internal to NTFS.
 pub fn read_file(
     vol: &dyn RecordSource,
     cluster: u64,
@@ -672,8 +672,8 @@ pub fn read_file(
         let Some(mut rec) = vol.record(n)? else {
             return Ok(None);
         };
-        // Windows puede entregar el registro con las marcas ya restauradas; en
-        // ese caso no coinciden y el contenido se usa tal cual.
+        // Windows may deliver the record with the marks already restored; in that
+        // case they do not match and the content is used as is.
         Ok((!matches!(fix_up(&mut rec), Checked::Unused)).then_some(rec))
     };
     let Some(base) = fetch(u64::from(number))? else {
@@ -706,8 +706,8 @@ pub fn read_file(
         .filter(|e| e.1 != own_seq)
         .map(|e| e.0)
         .collect();
-    // El índice reserva memoria hasta el mayor número de registro: con el real se
-    // rellenarían megabytes por cada archivo leído.
+    // The index allocates memory up to the highest record number: with the real
+    // one, megabytes would be filled for each file read.
     for r in &mut p.seg.record {
         *r = if *r == number { 0 } else { NONE };
     }
@@ -748,11 +748,11 @@ pub fn read_file(
     Ok(Some(state))
 }
 
-/// Identificador de los permisos de una carpeta según su información estándar.
+/// Identifier of a folder's permissions according to its standard information.
 ///
-/// Las que crea Windows al formatear guardan los permisos en el propio registro y
-/// no tienen identificador: se les da uno que ninguna otra puede compartir. Al
-/// cambiarles los permisos, NTFS les asigna uno normal.
+/// The ones Windows creates when formatting keep the permissions in the record
+/// itself and have no identifier: they are given one that no other can share.
+/// When their permissions are changed, NTFS assigns them a normal one.
 fn security_id(info: &[u8], number: u32) -> u32 {
     const OWN: u32 = 1 << 31;
     match u32_at(info, 0x34) {
@@ -761,7 +761,7 @@ fn security_id(info: &[u8], number: u32) -> u32 {
     }
 }
 
-/// Secuencia e identificador de seguridad de un registro, si es una carpeta.
+/// Sequence and security identifier of a record, if it is a folder.
 pub fn directory_identity(rec: &[u8], number: u32) -> Option<(u16, u32)> {
     if u16_at(rec, 0x16)? & 3 != 3 {
         return None;
@@ -770,7 +770,7 @@ pub fn directory_identity(rec: &[u8], number: u32) -> Option<(u16, u32)> {
     Some((u16_at(rec, 0x10)?, security_id(info.resident()?, number)))
 }
 
-/// Registros adicionales que menciona la lista de atributos de un archivo.
+/// Additional records mentioned by a file's attribute list.
 fn other_records(vol: &dyn ReadAt, base: &[u8], cluster: u64, own: u64) -> io::Result<Vec<u64>> {
     let Some(a) = attributes(base).find(|a| a.kind == ATTRIBUTE_LIST) else {
         return Ok(Vec::new());
@@ -785,15 +785,15 @@ fn other_records(vol: &dyn ReadAt, base: &[u8], cluster: u64, own: u64) -> io::R
     Ok(others)
 }
 
-/// Extrae de una lectura del USN Journal los números de registro que han
-/// cambiado. Devuelve la posición desde la que seguir, o `None` si está dañada.
+/// Extracts from a USN Journal read the record numbers that have changed.
+/// Returns the position to continue from, or `None` if it is damaged.
 pub fn parse_usn(buf: &[u8], out: &mut Vec<u32>) -> Option<i64> {
     let next = u64_at(buf, 0)? as i64;
     let mut rest = &buf[8..];
     while !rest.is_empty() {
         let len = u32_at(rest, 0)? as usize;
-        // Las versiones 2 y 3 empiezan igual: tras 8 bytes, el archivo afectado.
-        // En NTFS, la referencia de 128 bits de la 3 solo usa los 64 bajos.
+        // Versions 2 and 3 start the same: after 8 bytes, the affected file.
+        // On NTFS, the 128-bit reference of version 3 only uses the low 64.
         if len < 60 || !matches!(u16_at(rest, 4)?, 2 | 3) {
             return None;
         }
@@ -878,7 +878,7 @@ mod tests {
         }
         r[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         r[0x18..0x1C].copy_from_slice(&(at as u32 + 8).to_le_bytes());
-        // Marca de escritura, como la que deja NTFS al guardar.
+        // Write mark, like the one NTFS leaves when saving.
         r[0x30] = 0xAB;
         for s in 1..=2 {
             let end = s * 512;
@@ -890,12 +890,12 @@ mod tests {
         r
     }
 
-    /// Volumen mínimo con clústeres de 4 KiB y la MFT partida en dos tramos.
+    /// Minimal volume with 4 KiB clusters and the MFT split into two runs.
     fn image() -> Vec<u8> {
         let mut recs = vec![vec![0u8; REC]; 40];
         let mft_size = (recs.len() * REC) as u64;
-        // 4 clústeres en el 4 y 6 clústeres en el 10; el segundo tramo está
-        // descrito en el registro 15, a través de la lista de atributos.
+        // 4 clusters at 4 and 6 clusters at 10; the second run is described in
+        // record 15, through the attribute list.
         let mut list = Vec::new();
         for (vcn, target) in [(0u64, 0u64), (4, 15)] {
             let mut e = vec![0u8; 32];
@@ -928,7 +928,7 @@ mod tests {
                 attr(DATA, b"12345"),
             ],
         );
-        // Dos enlaces físicos; el segundo nombre y el tamaño, en otro registro.
+        // Two hard links; the second name and the size, in another record.
         let mut names_in_27 = [0u8; 32];
         names_in_27[..4].copy_from_slice(&FILE_NAME.to_le_bytes());
         names_in_27[4] = 32;
@@ -952,7 +952,7 @@ mod tests {
                 data_runs(1 << 33, 0, &[0x11, 1, 1]),
             ],
         );
-        // Borrado, padre reutilizado y extensión de un archivo que ya no existe.
+        // Deleted, reused parent and extension of a file that no longer exists.
         recs[28] = record(3, 0, 0, &[std_info(0), file_name(5, 5, 1, "borrado.txt")]);
         recs[29] = record(1, 1, 0, &[std_info(0), file_name(24, 1, 1, "huerfano.txt")]);
         recs[30] = record(1, 1, 25 | 9 << 48, &[file_name(5, 5, 1, "ajeno.txt")]);
@@ -962,7 +962,7 @@ mod tests {
         img[0x0B..0x0D].copy_from_slice(&512u16.to_le_bytes());
         img[0x0D] = 8;
         img[0x30] = 4;
-        img[0x40] = 0xF6; // 2^10 bytes por registro
+        img[0x40] = 0xF6; // 2^10 bytes per record
         for (i, r) in recs.iter().enumerate() {
             let at = place(i);
             img[at..at + REC].copy_from_slice(r);
@@ -971,7 +971,7 @@ mod tests {
     }
 
     #[test]
-    fn lee_una_mft_fragmentada() {
+    fn reads_a_fragmented_mft() {
         let (ix, stats) = scan(&Image(image()), "X:\\").unwrap();
         let mut found: Vec<(String, u64, u8)> = (0..ix.len() as u32)
             .filter(|i| !ix.is_deleted(*i))
@@ -990,7 +990,7 @@ mod tests {
         assert_eq!(ix.mtime(1), 1_000);
     }
 
-    /// Posición de un registro dentro de [`image`].
+    /// Position of a record within [`image`].
     fn place(i: usize) -> usize {
         let cluster = if i < 16 { 4 + i / 4 } else { 10 + (i - 16) / 4 };
         cluster * 4096 + (i % 4) * REC
@@ -1004,14 +1004,14 @@ mod tests {
         }
     }
 
-    /// Leer los archivos uno a uno debe dar lo mismo que la lectura completa.
+    /// Reading the files one by one must give the same as the full read.
     #[test]
-    fn lee_archivos_sueltos() {
+    fn reads_single_files() {
         let img = Image(image());
         let (scanned, _) = scan(&img, "X:\\").unwrap();
         for n in (0..40).filter(|n| *n == ROOT || *n >= 24) {
             let state = read_file(&img, 4096, n).unwrap();
-            // El 29 es huérfano: solo se descarta al conocer a su carpeta.
+            // 29 is an orphan: it is only discarded once its folder is known.
             if n == 29 {
                 assert_eq!(state.unwrap().names[0].1, b"huerfano.txt");
                 continue;
@@ -1034,28 +1034,28 @@ mod tests {
                 v.sort();
                 v
             };
-            assert_eq!(view(&ix), view(&scanned), "registro {n}");
+            assert_eq!(view(&ix), view(&scanned), "record {n}");
         }
     }
 
     #[test]
-    fn detecta_registros_a_medio_escribir() {
+    fn detects_half_written_records() {
         let mut img = image();
-        img[10 * 4096 + 2 * 4096 + REC + 510] ^= 0xFF; // registro 25
+        img[10 * 4096 + 2 * 4096 + REC + 510] ^= 0xFF; // record 25
         let (ix, stats) = scan(&Image(img), "X:\\").unwrap();
         assert_eq!(stats.torn, 1);
         assert!((0..ix.len() as u32).all(|i| ix.name(i) != "Canción.mp3"));
     }
 
-    /// Daños aleatorios: puede fallar o perder entradas, pero no entrar en pánico.
+    /// Random damage: it may fail or lose entries, but must not panic.
     #[test]
-    fn resiste_volumenes_danados() {
+    fn withstands_damaged_volumes() {
         let clean = image();
         let mut r = Rng::new(7);
         for _ in 0..20_000 {
             let mut img = clean.clone();
             for _ in 0..1 + r.below(6) {
-                // La mitad de las veces, en las cabeceras, donde más efecto tiene.
+                // Half of the time, in the headers, where it has the most effect.
                 let p = match r.below(4) {
                     0 => r.below(96),
                     1 => (16 + r.below(40)) * REC + r.below(256),
@@ -1075,11 +1075,11 @@ mod tests {
         }
     }
 
-    /// Un archivo suelto cuyo número de registro es enorme.
+    /// A single file whose record number is huge.
     struct Far;
     impl ReadAt for Far {
         fn read_at(&self, _: u64, _: &mut [u8]) -> io::Result<()> {
-            unreachable!("no debe leer el disco")
+            unreachable!("must not read the disk")
         }
     }
     impl RecordSource for Far {
@@ -1090,8 +1090,8 @@ mod tests {
     }
 
     #[test]
-    fn leer_un_archivo_no_depende_de_su_numero() {
-        // Con una tabla del tamaño del número, esto rellenaría 32 TB.
+    fn reading_a_file_does_not_depend_on_its_number() {
+        // With a table the size of the number, this would fill 32 TB.
         for k in 0..2000 {
             let s = read_file(&Far, 4096, u32::MAX - 2 - k).unwrap().unwrap();
             assert_eq!(s.names, [(5, b"Lejos.txt".to_vec())]);
@@ -1099,7 +1099,7 @@ mod tests {
     }
 
     #[test]
-    fn interpreta_el_diario() {
+    fn parses_the_journal() {
         let mut b = 777u64.to_le_bytes().to_vec();
         for r in [30u64, 31, 30] {
             let mut e = vec![0u8; 64];
@@ -1112,7 +1112,7 @@ mod tests {
         assert_eq!(parse_usn(&b, &mut out), Some(777));
         assert_eq!(out, [30, 31, 30]);
         assert_eq!(parse_usn(&b[..8], &mut out), Some(777));
-        // Longitudes nulas o que se salen del búfer.
+        // Zero lengths, or lengths that run past the buffer.
         for (at, v) in [(8, 0u8), (8, 255), (12, 9)] {
             let mut bad = b.clone();
             bad[at] = v;
@@ -1121,7 +1121,7 @@ mod tests {
     }
 
     #[test]
-    fn rechaza_otros_sistemas_de_archivos() {
+    fn rejects_other_file_systems() {
         let mut img = image();
         img[3..11].copy_from_slice(b"EXFAT   ");
         assert!(scan(&Image(img), "X:\\").is_err());

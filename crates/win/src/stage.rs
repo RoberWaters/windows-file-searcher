@@ -1,8 +1,8 @@
-//! Composición de la ventana: sombra, fondo desenfocado y contenido, todo
-//! recortado con esquinas redondeadas.
+//! Window composition: shadow, blurred background and content, all clipped with
+//! rounded corners.
 //!
-//! El contenido es una cadena de intercambio de tamaño fijo. Cambiar la altura
-//! solo mueve el recorte, sin volver a reservar memoria de vídeo.
+//! The content is a fixed-size swap chain. Changing the height only moves the
+//! clip, without allocating video memory again.
 
 use crate::desktop::Window;
 use windows::System::DispatcherQueueController;
@@ -22,7 +22,7 @@ use windows_numerics::{Vector2, Vector3};
 
 pub struct Stage {
     compositor: Compositor,
-    /// Mantiene unida la escena a la ventana.
+    /// Keeps the scene attached to the window.
     _target: DesktopWindowTarget,
     root: ContainerVisual,
     shadow: SpriteVisual,
@@ -31,7 +31,7 @@ pub struct Stage {
     content: SpriteVisual,
     shape: CompositionRoundedRectangleGeometry,
     can_blur: bool,
-    /// El último en soltarse: la composición lo necesita.
+    /// The last one to be dropped: the composition needs it.
     _queue: DispatcherQueueController,
 }
 
@@ -42,16 +42,16 @@ impl Stage {
             threadType: DQTYPE_THREAD_CURRENT,
             apartmentType: DQTAT_COM_STA,
         };
-        // SAFETY: `options` está completo y declara su tamaño.
+        // SAFETY: `options` is complete and declares its size.
         let queue = unsafe { CreateDispatcherQueueController(options)? };
         let compositor = Compositor::new()?;
         let interop: ICompositorDesktopInterop = compositor.cast()?;
-        // SAFETY: si la ventana no es válida, falla.
+        // SAFETY: if the window is not valid, it fails.
         let target = unsafe { interop.CreateDesktopWindowTarget(w.raw(), true)? };
 
         let on = BOOL::from(true);
-        // SAFETY: el atributo es un BOOL y se indica su tamaño. Windows 10 no lo
-        // conoce y falla: allí el fondo es opaco.
+        // SAFETY: the attribute is a BOOL and its size is given. Windows 10 does not
+        // know it and fails: there the background is opaque.
         let can_blur = unsafe {
             DwmSetWindowAttribute(
                 w.raw(),
@@ -103,10 +103,10 @@ impl Stage {
         })
     }
 
-    /// Usa como contenido una cadena de intercambio del tamaño indicado.
+    /// Uses as content a swap chain of the given size.
     pub fn set_content(&self, chain: &IUnknown, width: f32, height: f32) -> Result<()> {
         let interop: ICompositorInterop = self.compositor.cast()?;
-        // SAFETY: si el objeto no es una cadena de intercambio, falla.
+        // SAFETY: if the object is not a swap chain, it fails.
         let surface = unsafe { interop.CreateCompositionSurfaceForSwapChain(chain)? };
         let brush = self.compositor.CreateSurfaceBrushWithSurface(&surface)?;
         brush.SetStretch(CompositionStretch::None)?;
@@ -117,7 +117,7 @@ impl Stage {
         })
     }
 
-    /// Coloca el panel, en píxeles, a `margin` de los bordes de la ventana.
+    /// Places the panel, in pixels, at `margin` from the window edges.
     pub fn arrange(&self, margin: f32, width: f32, height: f32, scale: f32) -> Result<()> {
         let (size, radius) = (
             Vector2 {
@@ -137,7 +137,7 @@ impl Stage {
             x: radius,
             y: radius,
         })?;
-        // Algo menor que el panel, para que no asome por las esquinas.
+        // Somewhat smaller than the panel, so it does not peek out at the corners.
         let inset = radius / 2.0;
         self.shadow.SetOffset(Vector3 {
             x: inset,
@@ -156,7 +156,7 @@ impl Stage {
         })
     }
 
-    /// Activa el desenfoque si se puede y devuelve si ha quedado activo.
+    /// Turns the blur on if possible and returns whether it ended up on.
     pub fn blur(&self, wanted: bool, dark: bool) -> Result<bool> {
         let on = wanted && self.can_blur;
         self.backdrop.SetIsVisible(on)?;
@@ -165,5 +165,5 @@ impl Stage {
     }
 }
 
-/// Radio de las esquinas, en unidades independientes de la escala.
+/// Corner radius, in scale-independent units.
 pub const RADIUS: f32 = 24.0;

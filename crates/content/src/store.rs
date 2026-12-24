@@ -1,7 +1,7 @@
-//! Índice de texto en disco, con tantivy.
+//! On-disk text index, using tantivy.
 //!
-//! Lo escribe un solo proceso y lo leen los demás sin coordinarse: los archivos ya
-//! escritos no cambian, y `meta.json` se reemplaza de una vez en cada guardado.
+//! A single process writes it and the others read it without coordinating: files
+//! already written do not change, and `meta.json` is replaced at once on each save.
 
 use crate::files::Stamp;
 use buscador_core::index::{Meta, NONE, flags};
@@ -27,22 +27,22 @@ use tantivy::{
     DocAddress, Index, IndexReader, IndexWriter, ReloadPolicy, SegmentReader, TantivyDocument, Term,
 };
 
-/// Cambia si cambia lo que se guarda; el índice anterior se descarta.
-const VERSION: &str = "v1";
-/// Existe cuando ya se ha leído todo al menos una vez.
-const COMPLETE: &str = "completo";
-/// Lo mantiene abierto el proceso que escribe.
-pub const LOCK: &str = "en-uso";
-const WORDS: &str = "palabras";
-/// Memoria para preparar los cambios antes de escribirlos.
+/// Changes if what is stored changes; the previous index is discarded.
+const VERSION: &str = "v2";
+/// Exists once everything has been read at least once.
+const COMPLETE: &str = "complete";
+/// Kept open by the writing process.
+pub const LOCK: &str = "in-use";
+const WORDS: &str = "words";
+/// Memory to prepare changes before writing them.
 const BUFFER: usize = 32 << 20;
-/// Con menos letras coincidiría casi todo.
+/// With fewer letters almost everything would match.
 const SHORTEST: usize = 3;
 
 #[derive(Clone, Copy)]
 struct Fields {
     path: Field,
-    /// Identifica el archivo dentro de una búsqueda con filtros.
+    /// Identifies the file within a filtered search.
     key: Field,
     modified: Field,
     size: Field,
@@ -69,7 +69,7 @@ fn schema() -> (Schema, Fields) {
     (s.build(), f)
 }
 
-/// Palabras en minúsculas y sin acentos, igual que los nombres de archivo.
+/// Lowercase words without accents, the same as file names.
 fn analyzer() -> TextAnalyzer {
     TextAnalyzer::builder(SimpleTokenizer::default())
         .filter(RemoveLongFilter::limit(60))
@@ -90,7 +90,7 @@ fn error(e: impl Into<tantivy::TantivyError>) -> io::Error {
     io::Error::other(e.into().to_string())
 }
 
-/// Recorre los archivos del índice sin leer su texto.
+/// Goes through the files in the index without reading their text.
 fn each(
     r: &SegmentReader,
     mut f: impl FnMut(&str, u64, Stamp) -> io::Result<()>,
@@ -116,7 +116,7 @@ fn each(
     Ok(())
 }
 
-/// Carpetas de `dir` que ha creado este programa, y ninguna otra.
+/// Folders of `dir` that this program created, and no others.
 fn versions(dir: &Path) -> impl Iterator<Item = PathBuf> {
     let ours = |p: &PathBuf| {
         let name = p.file_name().and_then(|n| n.to_str());
@@ -127,17 +127,17 @@ fn versions(dir: &Path) -> impl Iterator<Item = PathBuf> {
     all.map(|e| e.path()).filter(ours)
 }
 
-/// Borra el índice de `dir`, si lo hay.
+/// Deletes the index in `dir`, if any.
 pub fn erase(dir: &Path) {
     for v in versions(dir) {
         let _ = std::fs::remove_dir_all(v);
     }
     let _ = std::fs::remove_file(dir.join(LOCK));
-    // Solo si no queda nada más dentro.
+    // Only if nothing else is left inside.
     let _ = std::fs::remove_dir(dir);
 }
 
-/// Acceso para escribir. Solo debe haber uno.
+/// Write access. There must be only one.
 pub struct Store {
     dir: PathBuf,
     index: Index,
@@ -145,8 +145,8 @@ pub struct Store {
 }
 
 impl Store {
-    /// Abre el índice de `dir`, o lo crea. Uno dañado o antiguo se descarta: todo lo
-    /// que contiene se puede volver a leer.
+    /// Opens the index in `dir`, or creates it. A damaged or old one is discarded:
+    /// everything it contains can be read again.
     pub fn open(dir: &Path) -> io::Result<Self> {
         let current = dir.join(VERSION);
         for old in versions(dir).filter(|v| *v != current) {
@@ -169,7 +169,7 @@ impl Store {
             index,
             fields,
         };
-        // Comprueba que se puede leer.
+        // Checks that it can be read.
         s.known()?;
         Ok(s)
     }
@@ -191,15 +191,15 @@ impl Store {
         Ok(out)
     }
 
-    /// Empieza a escribir. Mientras exista el resultado se ocupa memoria.
+    /// Starts writing. Memory is taken while the result exists.
     pub fn write(&self) -> io::Result<Writer> {
         let writer: IndexWriter = self
             .index
             .writer_with_num_threads(1, BUFFER)
             .map_err(error)?;
         let mut policy = LogMergePolicy::default();
-        // El texto de lo borrado desaparece del disco al reunir los segmentos: no
-        // debe quedarse mucho tiempo.
+        // Deleted text leaves the disk when segments are merged: it should not
+        // stay around for long.
         policy.set_del_docs_ratio_before_merge(0.1);
         writer.set_merge_policy(Box::new(policy));
         Ok(Writer {
@@ -226,7 +226,7 @@ impl Writer {
         }
     }
 
-    /// Añade un archivo o reemplaza su versión anterior.
+    /// Adds a file or replaces its previous version.
     pub fn put(&mut self, path: &Path, stamp: Stamp, body: &str) -> io::Result<()> {
         self.remove(path);
         let f = self.fields;
@@ -242,24 +242,24 @@ impl Writer {
         Ok(())
     }
 
-    /// Hace visibles los cambios.
+    /// Makes the changes visible.
     pub fn commit(&mut self) -> io::Result<()> {
         self.writer.commit().map(drop).map_err(error)
     }
 
-    /// Guarda y espera a que termine el trabajo pendiente.
+    /// Saves and waits for the pending work to finish.
     pub fn finish(mut self) -> io::Result<()> {
         self.commit()?;
         self.writer.wait_merging_threads().map_err(error)
     }
 }
 
-/// Un archivo que contiene lo buscado.
+/// A file that contains what was searched for.
 #[derive(Clone, Debug)]
 pub struct Hit {
     pub path: PathBuf,
     pub size: u64,
-    /// Segundos desde 1970.
+    /// Seconds since 1970.
     pub modified: u32,
     at: DocAddress,
 }
@@ -270,7 +270,7 @@ pub struct Found {
     pub hits: Vec<Hit>,
 }
 
-/// Lo que se busca, separado en palabras.
+/// What is searched for, split into words.
 struct Wanted {
     words: Vec<String>,
     phrases: Vec<Vec<String>>,
@@ -298,7 +298,7 @@ impl Wanted {
         let exact = |w: &String| -> Box<dyn Search> {
             Box::new(TermQuery::new(term(w), IndexRecordOption::WithFreqs))
         };
-        // La última palabra puede estar a medio escribir.
+        // The last word may be only partly typed.
         let begun = |w: &String| -> Box<dyn Search> {
             Box::new(BooleanQuery::union(vec![
                 exact(w),
@@ -313,7 +313,7 @@ impl Wanted {
             all.extend(rest.iter().map(|w| (Occur::Must, exact(w))));
             all.push((Occur::Must, begun(last)));
             if !rest.is_empty() {
-                // Juntas y en ese orden valen más que repartidas por el texto.
+                // Together and in that order they count more than scattered across the text.
                 let bonus = BoostQuery::new(together(&self.words), 3.0);
                 all.push((Occur::Should, Box::new(bonus)));
             }
@@ -332,16 +332,16 @@ impl Wanted {
 }
 
 struct Open {
-    /// Fecha de `meta.json`, para saber si hay cambios.
+    /// Date of `meta.json`, to know whether there are changes.
     saved: SystemTime,
     reader: IndexReader,
     body: Field,
     names: Names,
-    /// Archivo que corresponde a cada entrada de `names`; las carpetas, ninguno.
+    /// File that corresponds to each entry of `names`; folders have none.
     keys: Vec<Option<u64>>,
 }
 
-/// Acceso para buscar desde cualquier proceso.
+/// Search access from any process.
 pub struct Reader {
     dir: PathBuf,
     open: Option<Open>,
@@ -355,7 +355,7 @@ impl Reader {
         }
     }
 
-    /// Ya se han leído todos los archivos al menos una vez.
+    /// All files have been read at least once.
     pub fn is_complete(&self) -> bool {
         self.dir.join(COMPLETE).exists()
     }
@@ -397,8 +397,8 @@ impl Reader {
         }))
     }
 
-    /// Archivos que contienen todas las palabras y cumplen los filtros, por orden
-    /// de relevancia.
+    /// Files that contain all the words and satisfy the filters, ordered by
+    /// relevance.
     pub fn search(&mut self, q: &Query, limit: usize) -> io::Result<Found> {
         let wanted = Wanted::new(q);
         if !wanted.is_useful() || q.filter().is_invalid() {
@@ -450,8 +450,8 @@ impl Reader {
         })
     }
 
-    /// Parte del texto en la que aparece lo buscado. Solo vale para resultados de
-    /// la última búsqueda.
+    /// Part of the text where what was searched for appears. Only valid for results
+    /// of the last search.
     pub fn fragment(&self, hit: &Hit, q: &Query) -> io::Result<String> {
         let Some(open) = &self.open else {
             return Ok(String::new());
@@ -459,7 +459,7 @@ impl Reader {
         let doc: TantivyDocument = open.reader.searcher().doc(hit.at).map_err(error)?;
         let body = doc.get_first(open.body).and_then(|v| v.as_str());
         let wanted = Wanted::new(q);
-        // Una frase pedida expresamente explica mejor el resultado.
+        // An explicitly requested phrase explains the result better.
         let words = wanted.phrases.first().unwrap_or(&wanted.words);
         Ok(fragment(body.unwrap_or_default(), words))
     }
@@ -470,26 +470,26 @@ fn unix(filetime: u64) -> u32 {
     u32::try_from(s).unwrap_or(0)
 }
 
-/// Letras del fragmento, y las que van antes de lo buscado.
+/// Letters in the fragment, and those that go before the match.
 const SHOWN: usize = 150;
 const BEFORE: usize = 30;
-/// Bytes en los que se sigue buscando la frase entera tras encontrar una palabra: un
-/// libro completo tardaría más de lo que se tarda en escribir otra letra.
+/// Bytes over which the whole phrase is still sought after finding one word: a
+/// whole book would take longer than it takes to type another letter.
 const PHRASE_WITHIN: usize = 100_000;
 
-/// Busca dónde aparecen las palabras seguidas o, si no, la más larga de ellas, y
-/// devuelve ese trozo en una sola línea.
+/// Finds where the words appear in a row or, failing that, the longest of them,
+/// and returns that piece on a single line.
 fn fragment(body: &str, words: &[String]) -> String {
     let longest = words.iter().max_by_key(|w| w.len());
     let matches = |word: &str, wanted: &String| {
         let is_last = words.last() == Some(wanted);
-        // Casi todas las palabras se descartan por la primera letra.
+        // Almost all words are ruled out by their first letter.
         match (word.as_bytes().first(), wanted.as_bytes().first()) {
             (Some(a), Some(b)) if a.is_ascii() && !a.eq_ignore_ascii_case(b) => return false,
             _ => {}
         }
         let (word, wanted) = (word.as_bytes(), wanted.as_bytes());
-        // Lo más común, sin reservar memoria: una palabra sin acentos.
+        // The most common case, without allocating: a word without accents.
         let folded = (!word.is_ascii()).then(|| text::fold_str(&String::from_utf8_lossy(word)));
         let word = folded.as_deref().unwrap_or(word);
         let begins = word
@@ -534,7 +534,7 @@ fn fragment(body: &str, words: &[String]) -> String {
         .take(BEFORE)
         .last()
         .map_or(at, |(i, _)| i);
-    // No se empieza a mitad de una palabra.
+    // It does not start in the middle of a word.
     let from = match body[from..at].find(char::is_whitespace) {
         Some(n) if from > 0 => from + n,
         _ => from,
@@ -563,7 +563,7 @@ fn fragment(body: &str, words: &[String]) -> String {
     out
 }
 
-/// Árbol de carpetas para aplicar los mismos filtros que a los nombres.
+/// Folder tree to apply the same filters as for names.
 struct Tree {
     names: Segment,
     keys: Vec<Option<u64>>,
@@ -638,12 +638,12 @@ mod tests {
     }
 
     #[test]
-    fn busca_con_filtros_y_recuerda_los_cambios() {
-        let dir = std::env::temp_dir().join(format!("buscador-texto-{}", std::process::id()));
+    fn searches_with_filters_and_remembers_changes() {
+        let dir = std::env::temp_dir().join(format!("buscador-text-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = Store::open(&dir).unwrap();
         let mut w = store.write().unwrap();
-        // 2023-06-01 y 2024-06-01.
+        // 2023-06-01 and 2024-06-01.
         let (old, new) = (stamp(1_685_577_600, 10), stamp(1_717_200_000, 5 << 20));
         for (path, s, body) in [
             (
@@ -674,7 +674,7 @@ mod tests {
             f.hits.iter().map(name).collect()
         };
         for (q, expected) in [
-            // Las palabras seguidas van antes.
+            // Words in a row come first.
             ("contrato de alquiler", &["piso.pdf", "notas.txt"][..]),
             ("CONTRATO alqui", &["piso.pdf", "notas.txt"]),
             ("camion", &["piso.pdf"]),
@@ -687,7 +687,7 @@ mod tests {
             ("contenido:\"contrato de alq\"", &["piso.pdf"]),
             ("contenido:tarta", &["receta.docx"]),
             ("contenido:contrato coches", &["notas.txt"]),
-            // Muy corto, sin palabras o sin sentido.
+            // Too short, without words or meaningless.
             ("co", &[]),
             ("ext:pdf", &[]),
             ("contrato tamaño:mucho", &[]),
@@ -704,7 +704,7 @@ mod tests {
                 .contains("alquiler vence en Junio")
         );
 
-        // Otro proceso cambia el índice mientras se usa.
+        // Another process changes the index while it is in use.
         let mut w = store.write().unwrap();
         w.remove(Path::new(r"C:\Casa\notas.txt"));
         w.put(
@@ -724,15 +724,15 @@ mod tests {
     }
 
     #[test]
-    fn un_indice_danado_se_rehace() {
-        let dir = std::env::temp_dir().join(format!("buscador-roto-{}", std::process::id()));
+    fn a_damaged_index_is_rebuilt() {
+        let dir = std::env::temp_dir().join(format!("buscador-broken-{}", std::process::id()));
         std::fs::create_dir_all(dir.join(VERSION)).unwrap();
         std::fs::create_dir_all(dir.join("v0")).unwrap();
         std::fs::write(dir.join(VERSION).join("meta.json"), "{").unwrap();
         assert!(Reader::new(&dir).search(&Query::new("algo"), 5).is_err());
         assert!(Store::open(&dir).unwrap().known().unwrap().is_empty());
         assert!(!dir.join("v0").exists());
-        // Nunca se borra lo que no es del índice.
+        // What does not belong to the index is never deleted.
         std::fs::create_dir(dir.join("vacaciones")).unwrap();
         erase(&dir);
         assert!(!dir.join(VERSION).exists() && dir.join("vacaciones").exists());
@@ -742,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn muestra_el_trozo_que_interesa() {
+    fn shows_the_relevant_piece() {
         let words = |s: &str| split(s);
         let long = format!(
             "{} El\r\n  contrato  de ALQUILER {}",
@@ -752,7 +752,7 @@ mod tests {
         let f = fragment(&long, &words("contrato de alq"));
         assert!(f.starts_with('…') && f.ends_with('…'), "{f}");
         assert!(f.contains(" El contrato de ALQUILER x"), "{f}");
-        // La frase entera gana a una aparición anterior suelta.
+        // The whole phrase beats an earlier isolated occurrence.
         let f = fragment(
             "alquiler. Contrato nulo. Contrato de alquiler",
             &words("contrato de alquiler"),

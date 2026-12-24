@@ -1,5 +1,5 @@
-//! Ventana de búsqueda: se muestra con un atajo, busca mientras se escribe y abre
-//! lo elegido.
+//! Search window: it is shown with a shortcut, searches as you type and opens
+//! what is chosen.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![cfg_attr(not(windows), allow(unused))]
 #![forbid(unsafe_code)]
@@ -16,6 +16,8 @@ mod field;
 mod files;
 #[cfg(windows)]
 mod lang;
+#[cfg(windows)]
+mod panel;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]
@@ -34,12 +36,14 @@ fn main() {
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let result = match &args[..] {
-            [] => window::run(),
-            [a, dir] if a == "capturas" => studio::pictures(std::path::Path::new(dir)),
-            [a, file] if a == "medir" => studio::measure(std::path::Path::new(file)),
+            [] => window::run(true),
+            // At sign-in only the icon next to the clock appears.
+            [a] if a == buscador_win::setup::HIDDEN => window::run(false),
+            [a, dir] if a == "pictures" => studio::pictures(std::path::Path::new(dir)),
+            [a, file] if a == "measure" => studio::measure(std::path::Path::new(file)),
             _ => return,
         };
-        // Sin consola, este código es la única señal de un fallo.
+        // With no console, this code is the only sign of a failure.
         if result.is_err() {
             std::process::exit(1);
         }

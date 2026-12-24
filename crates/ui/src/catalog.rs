@@ -1,6 +1,6 @@
-//! Lo que se busca sin el servicio: aplicaciones, páginas de Configuración y lo
-//! abierto hace poco. Usa el mismo motor que los archivos, para que las
-//! puntuaciones se puedan comparar.
+//! What is searched without the service: applications, Settings pages and what
+//! was opened recently. It uses the same engine as files, so that the scores
+//! can be compared.
 
 use crate::files::Entry;
 use crate::settings::{self, Setting};
@@ -19,19 +19,19 @@ pub struct Catalog {
     settings: Vec<Setting>,
     recent: Vec<Entry>,
     index: Index,
-    /// Elemento al que pertenece cada nombre del índice: uno puede tener varios.
+    /// Item that each name in the index belongs to: one item can have several.
     owners: Vec<usize>,
 }
 
-/// Una aplicación suele ser lo que se busca al escribir su nombre.
+/// An application is usually what is wanted when typing its name.
 const APP: u32 = 3 << 24;
-/// Y gana los empates: «chrome» es Google Chrome antes que `Chrome.dds`. Ocupa los
-/// bits de la calidad difusa, que en las demás coincidencias valen cero.
+/// And it wins ties: "chrome" is Google Chrome before `Chrome.dds`. It takes the
+/// fuzzy quality bits, which are zero in the other matches.
 const APP_FIRST: u32 = 0x3FFF << 9;
 const SETTING: u32 = 1 << 24;
-/// Encontrar un ajuste por un sinónimo vale menos que por su nombre.
+/// Finding a setting by a synonym is worth less than by its name.
 const SYNONYM: u32 = 1 << 24;
-/// Como mucho, estos resultados por parecido.
+/// At most this many results by similarity.
 const FUZZY: usize = 3;
 
 impl Catalog {
@@ -42,6 +42,11 @@ impl Catalog {
         };
         c.build();
         c
+    }
+
+    pub fn set_lang(&mut self, lang: crate::lang::Lang) {
+        self.settings = settings::pages(lang);
+        self.build();
     }
 
     pub fn set_apps(&mut self, apps: Vec<Entry>) {
@@ -109,13 +114,13 @@ impl Catalog {
                 add(w, Some(e), i);
             }
         }
-        // Son unos cientos de nombres: nunca supera la capacidad.
+        // It is a few hundred names: it never exceeds the capacity.
         self.index = Index::from_segments("", vec![names]).unwrap_or_default();
         self.owners = owners;
     }
 
-    /// `query` interpreta lo escrito; hace falta dos veces porque los filtros no
-    /// se aplican igual a los programas que a los archivos.
+    /// `query` interprets what was typed; it is needed twice because filters do not
+    /// apply to programs the same way as to files.
     pub fn search(&self, query: impl Fn() -> Query, limit: usize) -> Vec<Found> {
         let q = query();
         let programs = self.apps.len() + self.settings.len();
@@ -126,7 +131,7 @@ impl Catalog {
         let owner = |id: u32| self.owners.get(id as usize).copied().unwrap_or(usize::MAX);
         let cancel = Cancel::default();
         let mut run = |q: &Query, wanted: &(dyn Fn(usize) -> bool + Sync)| {
-            // Con el doble de margen, por los que tienen varios nombres.
+            // With twice the room, because of those that have several names.
             let found = search(&self.index, q, limit * 2, &cancel, cancel.begin(), &|id| {
                 wanted(owner(id))
             });
@@ -154,7 +159,7 @@ impl Catalog {
         };
         let only_apps = q.filter().is_apps();
         if q.only_filters() && only_apps {
-            // «tipo:app» muestra todas, por orden alfabético.
+            // "type:app" shows all of them, in alphabetical order.
             let mut all: Vec<_> = self.apps.iter().collect();
             all.sort_by_key(|e| text::fold_str(&e.name));
             let score = |i: usize| u32::MAX - i as u32;
@@ -168,7 +173,7 @@ impl Catalog {
                 .collect();
         }
         if !q.only_filters() {
-            // Con filtros solo se muestran archivos, salvo que pidan aplicaciones.
+            // With filters only files are shown, unless applications are asked for.
             run(&q, &|i| (programs..usize::MAX).contains(&i));
             if only_apps || q.filter().is_empty() {
                 let last = if only_apps { self.apps.len() } else { programs };
@@ -186,8 +191,8 @@ impl Catalog {
     }
 }
 
-/// Desinstaladores, manuales y páginas web que los programas añaden al menú
-/// Inicio: se encuentran, pero no por delante del programa.
+/// Uninstallers, manuals and web pages that programs add to the Start menu:
+/// they are found, but not ahead of the program.
 fn is_extra(e: &Entry) -> bool {
     let name = text::fold_str(&e.name);
     let path = e.path.to_string_lossy().to_lowercase();
@@ -226,7 +231,7 @@ pub mod tests {
     }
 
     #[test]
-    fn encuentra_aplicaciones_y_configuracion() {
+    fn finds_applications_and_settings() {
         let c = catalog();
         assert_eq!(names(&c, "vsc")[0], "Visual Studio Code");
         assert_eq!(
@@ -235,7 +240,7 @@ pub mod tests {
         );
         assert_eq!(names(&c, "chrme"), ["Google Chrome"]);
         assert_eq!(names(&c, "wifi")[0], "Wi-Fi");
-        // También por palabras del otro idioma y por sinónimos, una sola vez.
+        // Also by words of the other language and by synonyms, only once.
         assert_eq!(names(&c, "resolucion"), ["Pantalla"]);
         assert_eq!(
             names(&c, "display")
@@ -248,7 +253,7 @@ pub mod tests {
     }
 
     #[test]
-    fn los_filtros_dejan_fuera_lo_que_no_son_archivos() {
+    fn filters_leave_out_what_is_not_a_file() {
         let mut c = catalog();
         let recent = std::env::temp_dir().join("chrome notas.txt");
         c.set_recent(vec![Entry {

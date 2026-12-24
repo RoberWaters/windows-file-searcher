@@ -1,9 +1,11 @@
-//! Trabajo fuera del hilo de la ventana: búsquedas, carpetas, iconos y apertura
-//! de archivos. Los resultados se recogen con [`Tasks::news`].
+//! Work off the window thread: searches, folders, icons and opening files.
+//! Results are collected with [`Tasks::news`].
 
+use crate::app::Glance;
 use crate::config;
 use crate::files::{self, Entry, Kind};
 use crate::lang::Lang;
+use buscador_content::reading::{Outcome, Pool};
 use buscador_content::store::{Reader, erase};
 use buscador_core::Query;
 use buscador_core::filter::Calendar;
@@ -15,9 +17,9 @@ use buscador_win::shell::{Pixels, Shell, known_folders};
 use std::os::windows::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,18 +28,18 @@ pub enum News {
         id: u32,
         total: u32,
         items: Vec<Item>,
-        /// Lo que tardó el servicio.
+        /// How long the service took.
         micros: u32,
     },
-    /// Archivos encontrados por su contenido.
+    /// Files found by their content.
     Inside {
         id: u32,
         total: u32,
         list: Vec<Entry>,
-        /// Ya se han leído todos los documentos.
+        /// All documents have already been read.
         complete: bool,
     },
-    /// El servicio aún no tiene el índice completo.
+    /// The service does not have the full index yet.
     Indexing(bool),
     Offline,
     Listing {
@@ -53,8 +55,12 @@ pub enum News {
         drives: Vec<Entry>,
     },
     Apps(Vec<Entry>),
-    /// Lo abierto hace poco que sigue existiendo.
+    /// What was opened recently and still exists.
     Recent(Vec<Entry>),
+    Preview {
+        id: u32,
+        glance: Glance,
+    },
 }
 
 #[derive(Clone)]
@@ -72,10 +78,33 @@ impl Outbox {
 
 enum Job {
     Icon(PathBuf),
-    Home,
+    Home(Lang),
 }
 
-/// Búsqueda dentro de los archivos.
+struct Wanted {
+    id: u32,
+    path: PathBuf,
+    page: u32,
+    /// In pixels.
+    width: u32,
+}
+
+/// The process that reads the documents. It is closed when this is dropped.
+struct Reading {
+    /// Closing it cancels the wait to open the process again.
+    stop: Option<Sender<()>>,
+    /// The process ends when its input is closed.
+    input: Arc<Mutex<Option<ChildStdin>>>,
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.stop = None;
+        self.input.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+/// Search inside files.
 struct Inside {
     id: u32,
     text: String,
@@ -84,27 +113,34 @@ struct Inside {
 
 pub struct Tasks {
     out: Outbox,
-    /// Solo si se ha pedido leer los documentos.
+    /// Only if reading documents has been asked for.
     insides: Option<Sender<Inside>>,
     searches: Sender<Request>,
     jobs: Sender<Job>,
+    previews: Sender<Wanted>,
+    reading: Option<Reading>,
+    /// Held by whoever writes the text index.
+    index: Arc<Mutex<()>>,
     saving: Arc<Mutex<()>>,
 }
 
 const ICON_SIDE: i32 = 64;
-/// Carpetas ancladas que se muestran como máximo.
+/// Maximum number of pinned folders shown.
 const FAVORITES: usize = 12;
-/// Archivos encontrados por su contenido que se muestran junto a los demás; se
-/// piden algunos de más porque los que ya salen por el nombre no se repiten.
+/// Files found by their content that are shown along with the rest; a few
+/// extra are requested because those already shown by name are not repeated.
 const INSIDE: usize = 10;
-/// Y si solo se busca por contenido.
+/// And when searching by content only.
 const ONLY_INSIDE: usize = 40;
-/// Espera para volver a abrir el proceso que lee los documentos.
+/// Wait before reopening the process that reads the documents.
 const REOPEN: Duration = Duration::from_secs(120);
+/// Without previews for this long, the process that makes them is closed.
+const REST: Duration = Duration::from_secs(30);
+/// What has been opened, and when.
+pub const USAGE: &str = "usage.txt";
 
 impl Tasks {
-    /// `content` es la carpeta del índice de texto, si se usa.
-    pub fn new(window: Window, lang: Lang, content: Option<PathBuf>) -> std::io::Result<Self> {
+    pub fn new(window: Window) -> std::io::Result<Self> {
         let out = Outbox {
             list: Arc::default(),
             window,
@@ -112,29 +148,26 @@ impl Tasks {
         let (searches, inbox) = channel();
         let o = out.clone();
         std::thread::Builder::new()
-            .name("busqueda".into())
+            .name("search".into())
             .spawn(move || search(&inbox, &o))?;
         let (jobs, inbox) = channel();
         let o = out.clone();
         std::thread::Builder::new()
-            .name("iconos".into())
-            .spawn(move || shell(&inbox, &o, lang))?;
-        let insides = match content {
-            Some(dir) => {
-                let (insides, inbox) = channel();
-                let o = out.clone();
-                std::thread::Builder::new()
-                    .name("contenido".into())
-                    .spawn(move || inside(&inbox, &o, &dir))?;
-                Some(insides)
-            }
-            None => None,
-        };
+            .name("icons".into())
+            .spawn(move || shell(&inbox, &o))?;
+        let (previews, inbox) = channel();
+        let o = out.clone();
+        std::thread::Builder::new()
+            .name("previews".into())
+            .spawn(move || preview(&inbox, &o))?;
         Ok(Tasks {
             out,
-            insides,
+            insides: None,
             searches,
             jobs,
+            previews,
+            reading: None,
+            index: Arc::default(),
             saving: Arc::default(),
         })
     }
@@ -151,31 +184,83 @@ impl Tasks {
         });
     }
 
-    /// Busca dentro de los archivos. Siempre llega una respuesta a la última.
+    /// Searches inside files. An answer to the last one always arrives.
     pub fn inside(&self, id: u32, text: String, calendar: Calendar) {
         if let Some(s) = &self.insides {
             let _ = s.send(Inside { id, text, calendar });
         }
     }
 
-    /// Mantiene en marcha el proceso que lee los documentos de `folders`. Se cierra
-    /// solo cuando termina este programa.
-    pub fn keep_reading(&self, dir: PathBuf, folders: Vec<PathBuf>) {
+    /// Starts searching inside files, with the text index in `dir`.
+    pub fn use_content(&mut self, dir: PathBuf) {
+        let (insides, inbox) = channel();
+        let o = self.out.clone();
+        let thread = std::thread::Builder::new()
+            .name("content".into())
+            .spawn(move || inside(&inbox, &o, &dir));
+        self.insides = thread.is_ok().then_some(insides);
+    }
+
+    /// Keeps a process reading the documents of the personal folders and `more`,
+    /// instead of the one there was. It ends with this program.
+    pub fn keep_reading(&mut self, dir: PathBuf, more: Vec<PathBuf>) {
+        let (stop, stopped) = channel();
+        let input: Arc<Mutex<Option<ChildStdin>>> = Arc::default();
+        self.reading = Some(Reading {
+            stop: Some(stop),
+            input: input.clone(),
+        });
+        let index = self.index.clone();
         self.spawn(move |_| {
-            let folders = reading_list(folders);
-            loop {
-                let _ = read_documents(&dir, &folders);
-                std::thread::sleep(REOPEN);
+            // The previous process may still be closing.
+            let _one = index.lock();
+            let folders = reading_list(more);
+            let ended = || stopped.try_recv() == Err(TryRecvError::Disconnected);
+            while !ended() {
+                if let Ok(mut child) = read_documents(&dir, &folders) {
+                    let keep = |c| *input.lock().unwrap_or_else(|e| e.into_inner()) = c;
+                    // `wait` would close it.
+                    keep(child.stdin.take());
+                    if ended() {
+                        keep(None);
+                    }
+                    let _ = child.wait();
+                }
+                if stopped.recv_timeout(REOPEN) == Err(RecvTimeoutError::Disconnected) {
+                    return;
+                }
             }
         });
     }
 
-    /// Borra el texto guardado.
-    pub fn forget_content(&self, dir: PathBuf) {
-        self.spawn(move |_| erase(&dir));
+    /// Stops searching inside files and deletes the text that was kept.
+    pub fn forget_content(&mut self, dir: PathBuf) {
+        self.reading = None;
+        self.insides = None;
+        let index = self.index.clone();
+        self.spawn(move |_| {
+            let _one = index.lock();
+            // The last search may still have the files open.
+            for _ in 0..20 {
+                erase(&dir);
+                if !dir.exists() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
     }
 
-    /// Pregunta por el estado del servicio, y de paso se conecta a él.
+    pub fn preview(&self, id: u32, path: PathBuf, page: u32, width: u32) {
+        let _ = self.previews.send(Wanted {
+            id,
+            path,
+            page,
+            width,
+        });
+    }
+
+    /// Asks for the service status, and connects to it in passing.
     pub fn check(&self) {
         let _ = self.searches.send(Request::Status { id: 0 });
     }
@@ -184,11 +269,11 @@ impl Tasks {
         let _ = self.jobs.send(Job::Icon(path));
     }
 
-    pub fn home(&self) {
-        let _ = self.jobs.send(Job::Home);
+    pub fn home(&self, lang: Lang) {
+        let _ = self.jobs.send(Job::Home(lang));
     }
 
-    /// Lee una carpeta. Va en un hilo aparte: una unidad de red puede tardar.
+    /// Reads a folder. It runs on its own thread: a network drive can be slow.
     pub fn list(&self, id: u32, path: PathBuf) {
         self.spawn(move |out| {
             let list = files::list(&path).ok();
@@ -196,7 +281,7 @@ impl Tasks {
         });
     }
 
-    /// Aplicaciones instaladas. Windows tarda un segundo largo en listarlas.
+    /// Installed applications. Windows takes over a second to list them.
     pub fn apps(&self) {
         self.spawn(|out| {
             if let Ok(all) = Shell::new().and_then(|s| s.apps()) {
@@ -206,7 +291,7 @@ impl Tasks {
         });
     }
 
-    /// Comprueba en el disco cuáles de estos archivos siguen existiendo.
+    /// Checks on disk which of these files still exist.
     pub fn recent(&self, paths: Vec<PathBuf>) {
         self.spawn(move |out| {
             let files = paths.iter().filter(|p| p.is_absolute());
@@ -216,16 +301,12 @@ impl Tasks {
         });
     }
 
-    /// Guarda el uso sin que un corte a medias pueda dejarlo incompleto.
+    /// Saves usage so that an interruption halfway cannot leave it incomplete.
     pub fn remember(&self, text: String) {
         let lock = self.saving.clone();
         self.spawn(move |_| {
             let _one = lock.lock();
-            if let Some(path) = config::path("uso.txt") {
-                let new = path.with_extension("nuevo");
-                let _ = path.parent().map(std::fs::create_dir_all);
-                let _ = std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, &path));
-            }
+            let _ = config::write(USAGE, &text);
         });
     }
 
@@ -235,13 +316,13 @@ impl Tasks {
 
     pub fn reveal(&self, path: PathBuf) {
         self.launch(move |s| {
-            // Si el archivo ya no existe, al menos se abre su carpeta.
+            // If the file no longer exists, at least its folder is opened.
             s.reveal(&path).or_else(|e| s.open(path.parent().ok_or(e)?))
         });
     }
 
     fn launch(&self, f: impl FnOnce(&Shell) -> std::io::Result<()> + Send + 'static) {
-        // Si no se puede abrir, Windows muestra su propio aviso.
+        // If it cannot be opened, Windows shows its own warning.
         self.spawn(move |_| {
             let _ = Shell::new().and_then(|s| f(&s));
         });
@@ -253,18 +334,18 @@ impl Tasks {
     }
 }
 
-/// Envía las búsquedas. Otro hilo recibe las respuestas, de modo que cada letra
-/// llega al servicio sin esperar a la anterior y la cancela.
+/// Sends the searches. Another thread receives the answers, so that each letter
+/// reaches the service without waiting for the previous one, and cancels it.
 fn search(inbox: &Receiver<Request>, out: &Outbox) {
     let mut link: Option<(Arc<Client>, Arc<AtomicBool>)> = None;
     while let Ok(mut r) = inbox.recv() {
-        // Solo interesa la última búsqueda.
+        // Only the last search matters.
         for next in inbox.try_iter() {
             if matches!(next, Request::Search { .. }) || matches!(r, Request::Status { .. }) {
                 r = next;
             }
         }
-        // Tras un corte se intenta una vez más con una conexión nueva.
+        // After a dropped connection it tries once more with a new one.
         let sent = (0..2).any(|_| {
             if link.as_ref().is_none_or(|l| l.1.load(Ordering::Relaxed)) {
                 link = connect(out);
@@ -286,7 +367,7 @@ fn connect(out: &Outbox) -> Option<(Arc<Client>, Arc<AtomicBool>)> {
     let broken = Arc::new(AtomicBool::new(false));
     let (c, b, out) = (client.clone(), broken.clone(), out.clone());
     std::thread::Builder::new()
-        .name("respuestas".into())
+        .name("responses".into())
         .spawn(move || {
             while let Ok(r) = c.listen() {
                 out.put(match r {
@@ -313,11 +394,11 @@ fn connect(out: &Outbox) -> Option<(Arc<Client>, Arc<AtomicBool>)> {
     Some((client, broken))
 }
 
-/// Las carpetas personales, aunque estén en otro disco, y las añadidas.
+/// The personal folders, even if on another drive, and the added ones.
 fn reading_list(more: Vec<PathBuf>) -> Vec<PathBuf> {
     let mine = known_folders().into_iter().map(|(_, p)| p);
     let mut all: Vec<PathBuf> = mine.collect();
-    // Con las mayúsculas que tiene la carpeta en el disco.
+    // With the letter case the folder has on disk.
     all.extend(more.into_iter().map(|p| {
         let real = std::fs::canonicalize(&p).ok();
         let real = real.and_then(|r| Some(r.to_str()?.strip_prefix(r"\\?\")?.to_owned()));
@@ -329,23 +410,48 @@ fn reading_list(more: Vec<PathBuf>) -> Vec<PathBuf> {
     all
 }
 
-/// Abre el proceso lector y espera a que termine.
-fn read_documents(dir: &Path, folders: &[PathBuf]) -> std::io::Result<()> {
+fn reader() -> std::io::Result<PathBuf> {
+    Ok(std::env::current_exe()?.with_file_name("buscador-reader.exe"))
+}
+
+fn read_documents(dir: &Path, folders: &[PathBuf]) -> std::io::Result<Child> {
     const NO_WINDOW: u32 = 0x0800_0000;
-    let program = std::env::current_exe()?.with_file_name("buscador-contenido.exe");
-    let mut child = Command::new(program)
-        .arg("indexar")
+    Command::new(reader()?)
+        .arg("index")
         .arg(dir)
         .args(folders)
         .stdin(Stdio::piped())
         .creation_flags(NO_WINDOW)
-        .spawn()?;
-    // Termina cuando se cierra su entrada, y `wait` la cerraría.
-    let _open = child.stdin.take();
-    child.wait().map(drop)
+        .spawn()
 }
 
-/// Busca dentro de los archivos, solo lo último que se haya escrito.
+/// Prepares previews, only for the last file that was asked for.
+fn preview(inbox: &Receiver<Wanted>, out: &Outbox) {
+    let Ok(program) = reader() else { return };
+    let mut pool = Pool::new(program);
+    loop {
+        let mut w = match inbox.recv_timeout(REST) {
+            Ok(w) => w,
+            Err(RecvTimeoutError::Timeout) => {
+                pool.rest();
+                let Ok(w) = inbox.recv() else { return };
+                w
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        if let Some(last) = inbox.try_iter().last() {
+            w = last;
+        }
+        let glance = match pool.preview(&w.path, w.width, w.page) {
+            Ok(Outcome::Text(t)) => Glance::Text(t),
+            Ok(Outcome::Picture(p, pages)) => Glance::Picture(p, pages),
+            _ => Glance::Nothing,
+        };
+        out.put(News::Preview { id: w.id, glance });
+    }
+}
+
+/// Searches inside files, only for the last thing typed.
 fn inside(inbox: &Receiver<Inside>, out: &Outbox, dir: &Path) {
     let mut reader = Reader::new(dir);
     let mut next = None;
@@ -360,7 +466,7 @@ fn inside(inbox: &Receiver<Inside>, out: &Outbox, dir: &Path) {
             } else {
                 ONLY_INSIDE
             };
-            // Todavía sin índice, o a medio reemplazar: como si no hubiera nada.
+            // No index yet, or half replaced: as if there were nothing.
             let found = reader.search(&q, limit).unwrap_or_default();
             let mut list = Vec::new();
             for h in found.hits {
@@ -375,7 +481,7 @@ fn inside(inbox: &Receiver<Inside>, out: &Outbox, dir: &Path) {
         }));
         let (total, list) = match found {
             Ok(Some(f)) => f,
-            // Ya se ha escrito otra cosa.
+            // Something else has been typed already.
             Ok(None) => continue,
             Err(_) => {
                 reader = Reader::new(dir);
@@ -391,7 +497,7 @@ fn inside(inbox: &Receiver<Inside>, out: &Outbox, dir: &Path) {
     }
 }
 
-fn shell(inbox: &Receiver<Job>, out: &Outbox, lang: Lang) {
+fn shell(inbox: &Receiver<Job>, out: &Outbox) {
     let shell = Shell::new().ok();
     while let Ok(job) = inbox.recv() {
         match job {
@@ -399,7 +505,7 @@ fn shell(inbox: &Receiver<Job>, out: &Outbox, lang: Lang) {
                 let pixels = shell.as_ref().and_then(|s| s.icon(&path, ICON_SIDE).ok());
                 out.put(News::Icon { path, pixels });
             }
-            Job::Home => out.put(News::Home {
+            Job::Home(lang) => out.put(News::Home {
                 favorites: favorites(shell.as_ref(), lang),
                 drives: drive_list(lang),
             }),
@@ -407,7 +513,7 @@ fn shell(inbox: &Receiver<Job>, out: &Outbox, lang: Lang) {
     }
 }
 
-/// Las carpetas ancladas en el Explorador; si no hay, las personales.
+/// The folders pinned in Explorer; if there are none, the personal ones.
 fn favorites(shell: Option<&Shell>, lang: Lang) -> Vec<Entry> {
     let known = known_folders();
     let which = |p: &Path| known.iter().find(|(_, k)| k == p).map(|(k, _)| *k);
@@ -426,7 +532,7 @@ fn favorites(shell: Option<&Shell>, lang: Lang) -> Vec<Entry> {
             Entry::folder(name.to_string_lossy().into_owned(), path.clone(), Some(*k))
         }));
     }
-    // La carpeta personal, siempre a mano.
+    // The personal folder, always at hand.
     if let Some((k, path)) = known.first()
         && !out.iter().any(|e| e.path == *path)
     {

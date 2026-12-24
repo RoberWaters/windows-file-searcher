@@ -1,4 +1,4 @@
-//! Contrasta la lectura de la MFT con un recorrido normal de carpetas.
+//! Cross-checks the MFT read against a normal folder walk.
 
 use crate::{Res, scan_drive};
 use buscador_core::{Index, walk};
@@ -15,8 +15,8 @@ fn sorted_paths(ix: &Index) -> Vec<(String, u32)> {
     v
 }
 
-/// Clasifica cada diferencia volviendo a consultar el disco: así se distinguen
-/// los errores del lector de los cambios ocurridos durante la prueba.
+/// Classifies each difference by querying the disk again: that tells reader errors
+/// apart from changes that happened during the test.
 pub fn against_walk(letter: char) -> Res<String> {
     let mut out = String::new();
     let root = format!("{}:\\", letter.to_ascii_uppercase());
@@ -63,8 +63,8 @@ pub fn against_walk(letter: char) -> Res<String> {
             Err(_) => gone += 1,
         }
     }
-    // Lo que sigue en el disco y falta en una segunda lectura de la MFT es un
-    // fallo del lector; el resto se creó durante la prueba.
+    // What is still on disk and missing from a second MFT read is a reader bug;
+    // the rest was created during the test.
     let again = sorted_paths(&scan_drive(letter)?.0);
     let mut missing = Vec::new();
     let mut created = 0;
@@ -78,32 +78,32 @@ pub fn against_walk(letter: char) -> Res<String> {
             missing.push(p);
         }
     }
-    writeln!(out, "VERIFICACIÓN de {root}")?;
+    writeln!(out, "VERIFICATION of {root}")?;
     writeln!(
         out,
-        "  recorrido normal: {} entradas en {walk_time:.1?}, {} carpetas sin acceso",
+        "  normal walk: {} entries in {walk_time:.1?}, {} folders without access",
         b.len(),
         stats.unreadable
     )?;
     writeln!(
         out,
-        "  en ambos: {both}; tamaño idéntico en {same_size} de {files} archivos"
+        "  in both: {both}; identical size in {same_size} of {files} files"
     )?;
     writeln!(
         out,
-        "  solo en la MFT: {} (ya no existen {gone}, sin permiso {denied}, accesibles {})",
+        "  only in the MFT: {} (no longer exist {gone}, no permission {denied}, accessible {})",
         only_mft.len(),
         hidden.len()
     )?;
     writeln!(
         out,
-        "  solo en el recorrido: {} (cambios durante la prueba {created}, AUSENTES EN LA MFT {})",
+        "  only in the walk: {} (changes during the test {created}, MISSING FROM THE MFT {})",
         only_tree.len(),
         missing.len()
     )?;
     for (title, list) in [
-        ("accesible solo por la MFT", &hidden),
-        ("ausente en la MFT", &missing),
+        ("accessible only via the MFT", &hidden),
+        ("missing from the MFT", &missing),
     ] {
         for p in list.iter().take(8) {
             writeln!(out, "    {title}: {p}")?;
@@ -112,9 +112,9 @@ pub fn against_walk(letter: char) -> Res<String> {
     Ok(out)
 }
 
-/// Compara registro a registro con el crate `ntfs-reader`, escrito por otras
-/// personas: número de nombres, tipo y tamaño de cada archivo.
-#[cfg(feature = "contraste")]
+/// Compares record by record with the `ntfs-reader` crate, written by other
+/// people: number of names, type and size of each file.
+#[cfg(feature = "crosscheck")]
 pub fn against_ntfs_reader(letter: char) -> Res<String> {
     use ntfs_reader::{DefaultPathCache, FileInfo, MftScan, Volume};
     use std::collections::HashMap;
@@ -145,7 +145,7 @@ pub fn against_ntfs_reader(letter: char) -> Res<String> {
             None => extra += 1,
             Some(t) if t.0 != m.0 => names += 1,
             Some(t) if t.1 != m.1 => kind += 1,
-            // El índice redondea a 4 KiB los tamaños de más de 2 GiB.
+            // The index rounds sizes over 2 GiB to 4 KiB.
             Some(t) if !m.1 && t.2.abs_diff(m.2) >= 4096.min(1 + (t.2 >> 31) * 4096) => size += 1,
             Some(_) => equal += 1,
         }
@@ -158,16 +158,16 @@ pub fn against_ntfs_reader(letter: char) -> Res<String> {
     let mut out = String::new();
     writeln!(
         out,
-        "CONTRASTE con ntfs-reader ({} archivos en {elapsed:.1?})",
+        "CROSS-CHECK with ntfs-reader ({} files in {elapsed:.1?})",
         theirs.len()
     )?;
     writeln!(
         out,
-        "  idénticos {equal}; distinto nº de nombres {names}, tipo {kind}, tamaño {size}"
+        "  identical {equal}; different number of names {names}, type {kind}, size {size}"
     )?;
     writeln!(
         out,
-        "  solo en el lector propio {extra}; solo en ntfs-reader {} (metadatos de NTFS incluidos)",
+        "  only in our reader {extra}; only in ntfs-reader {} (NTFS metadata included)",
         missing.len()
     )?;
     Ok(out)

@@ -1,14 +1,14 @@
-//! Campo de texto de una línea.
+//! Single-line text field.
 
 use std::ops::Range;
 
-/// Longitud máxima en bytes: la petición debe caber en un mensaje al servicio.
+/// Maximum length in bytes: the request must fit in one message to the service.
 const MAX: usize = 1000;
 
 #[derive(Default, Clone)]
 pub struct Field {
     text: String,
-    /// Posiciones en bytes, siempre entre caracteres.
+    /// Positions in bytes, always between characters.
     caret: usize,
     anchor: usize,
 }
@@ -47,7 +47,7 @@ impl Field {
         self.insert(text);
     }
 
-    /// Sustituye la selección por `s`, sin caracteres de control.
+    /// Replaces the selection with `s`, without control characters.
     pub fn insert(&mut self, s: &str) {
         let sel = self.selection();
         let mut room = MAX - (self.text.len() - sel.len());
@@ -95,7 +95,7 @@ impl Field {
         }
     }
 
-    /// Pone el cursor en `at`, que debe estar entre dos caracteres.
+    /// Puts the caret at `at`, which must be between two characters.
     pub fn place(&mut self, at: usize, select: bool) {
         if self.text.is_char_boundary(at) {
             self.caret = at;
@@ -105,7 +105,7 @@ impl Field {
         }
     }
 
-    /// Borra la selección o, si no hay, hacia un lado. Indica si cambió algo.
+    /// Erases the selection or, if there is none, to one side. Says if anything changed.
     pub fn erase(&mut self, step: Step, forward: bool) -> bool {
         if self.selection().is_empty() {
             self.caret = self.target(step, forward);
@@ -125,7 +125,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn edita_respetando_los_caracteres() {
+    fn edits_respecting_characters() {
         let mut f = Field::default();
         f.set("año ñandú");
         assert!(f.at_end());
@@ -148,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn limita_la_longitud() {
+    fn limits_the_length() {
         let mut f = Field::default();
         f.insert(&"ñ".repeat(5_000));
         assert_eq!(f.text().len(), MAX);

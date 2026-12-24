@@ -1,4 +1,4 @@
-//! Pone en marcha los índices y los pipes, y sigue las unidades que se conectan.
+//! Starts the indexes and the pipes, and follows the drives that get connected.
 
 use crate::log::Log;
 use crate::server::{Volumes, serve};
@@ -15,14 +15,14 @@ use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Cada cuánto se comprueban las letras de unidad.
+/// How often the drive letters are checked.
 const POLL: Duration = Duration::from_secs(3);
-/// Espera antes de volver a intentar una unidad que falló o que se soltó.
+/// Wait before retrying a drive that failed or was released.
 const RETRY: Duration = Duration::from_secs(30);
 
 pub struct Options {
     pub data: PathBuf,
-    /// Identificadores de los usuarios que pueden buscar.
+    /// Identifiers of the users who can search.
     pub users: Vec<String>,
 }
 
@@ -31,22 +31,22 @@ struct Worker {
     thread: JoinHandle<()>,
 }
 
-/// Unidades que indexa el servicio. Las de red las indexa cada usuario, que es
-/// quien tiene las credenciales, y las que guardan permisos sin ser NTFS (ReFS)
-/// también, para no mostrar nada sin poder comprobarlo.
+/// Drives that the service indexes. Network ones are indexed by each user, who is
+/// the one with the credentials, and so are those that store permissions without
+/// being NTFS (ReFS), so as not to show anything that cannot be checked.
 fn wanted(d: &Drive) -> bool {
     d.file_system == "NTFS" || !d.has_acls
 }
 
 pub fn run(options: &Options, stop: &Arc<Event>, log: &Arc<Log>) -> io::Result<()> {
-    // En modo de ahorro las búsquedas tardan más del doble. En reposo el servicio
-    // no hace casi nada, así que esto apenas gasta batería.
+    // In power-saving mode searches take more than twice as long. At rest the
+    // service does almost nothing, so this hardly uses any battery.
     if !set_full_speed(true) {
-        log.line("no se pudo pedir velocidad normal: las búsquedas pueden ir más lentas");
+        log.line("could not request normal speed: searches may be slower");
     }
-    // Permite leer los permisos de cualquier carpeta, no su contenido.
+    // Allows reading the permissions of any folder, not its contents.
     if enable_privilege("SeBackupPrivilege").is_err() {
-        log.line("sin privilegio de copia: algunas carpetas no se mostrarán");
+        log.line("no backup privilege: some folders will not be shown");
     }
     let volumes: Arc<Volumes> = Arc::new(RwLock::default());
     let mut listeners = Vec::new();
@@ -58,7 +58,7 @@ pub fn run(options: &Options, stop: &Arc<Event>, log: &Arc<Log>) -> io::Result<(
         }));
     }
     log.line(&format!(
-        "en marcha, con {} usuarios autorizados",
+        "running, with {} authorized users",
         listeners.len()
     ));
 
@@ -66,7 +66,7 @@ pub fn run(options: &Options, stop: &Arc<Event>, log: &Arc<Log>) -> io::Result<(
     let mut letters = 0;
     let mut retry: Option<Instant> = None;
     loop {
-        // Retirar las unidades que terminaron o que ya no están.
+        // Remove the drives that finished or are no longer there.
         let now = drives::letters();
         for w in &workers {
             if !drives::letters_in(now).any(|l| l == w.volume.drive.letter) {
@@ -91,7 +91,7 @@ pub fn run(options: &Options, stop: &Arc<Event>, log: &Arc<Log>) -> io::Result<(
                 match drives::describe(letter) {
                     Some(d) if wanted(&d) => workers.push(start(d, &options.data, log)?),
                     Some(_) => {}
-                    // Sin medio o bloqueada con BitLocker: puede estar lista luego.
+                    // No medium or locked with BitLocker: it may be ready later.
                     None => retry = Some(Instant::now() + RETRY),
                 }
             }
@@ -111,7 +111,7 @@ pub fn run(options: &Options, stop: &Arc<Event>, log: &Arc<Log>) -> io::Result<(
     for l in listeners {
         let _ = l.join();
     }
-    log.line("detenido");
+    log.line("stopped");
     Ok(())
 }
 
@@ -119,15 +119,15 @@ fn start(drive: Drive, data: &Path, log: &Arc<Log>) -> io::Result<Worker> {
     let volume = Arc::new(Volume::new(drive)?);
     let (v, data, log) = (volume.clone(), data.to_path_buf(), log.clone());
     let thread = std::thread::Builder::new()
-        .name("unidad".into())
+        .name("drive".into())
         .spawn(move || {
-            // Un fallo en una unidad no debe afectar a las demás: se reintentará.
+            // A failure on one drive must not affect the others: it will be retried.
             let r = std::panic::catch_unwind(AssertUnwindSafe(|| v.run(&data, &log)));
             let letter = v.drive.letter;
             match r {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => log.line(&format!("{letter}: interrumpida: {e}")),
-                Err(_) => log.line(&format!("{letter}: error interno; se reintentará")),
+                Ok(Err(e)) => log.line(&format!("{letter}: interrupted: {e}")),
+                Err(_) => log.line(&format!("{letter}: internal error; will retry")),
             }
             v.signals.closed.set();
         })?;

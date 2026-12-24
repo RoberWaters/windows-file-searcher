@@ -1,7 +1,7 @@
-//! Índice de nombres de archivo y motor de búsqueda.
+//! File name index and search engine.
 //!
-//! El crate no contiene `unsafe`: la lectura de la MFT usa solo `std`, y el
-//! análisis de los registros NTFS trabaja sobre porciones comprobadas.
+//! The crate contains no `unsafe`: reading the MFT uses only `std`, and the
+//! parsing of NTFS records works on checked slices.
 #![forbid(unsafe_code)]
 
 pub mod access;

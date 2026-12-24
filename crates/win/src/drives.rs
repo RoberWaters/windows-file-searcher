@@ -1,4 +1,4 @@
-//! Unidades conectadas.
+//! Connected drives.
 
 use crate::wide;
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
@@ -19,14 +19,14 @@ pub struct Drive {
     /// NTFS, exFAT, FAT32, ReFS…
     pub file_system: String,
     pub serial: u32,
-    /// El sistema de archivos guarda permisos por archivo.
+    /// The file system stores permissions per file.
     pub has_acls: bool,
 }
 
-/// Letras asignadas, como máscara de bits. Es muy barato: sirve para detectar
-/// cambios sin tocar los discos.
+/// Assigned letters, as a bit mask. It is very cheap: useful to detect changes
+/// without touching the disks.
 pub fn letters() -> u32 {
-    // SAFETY: sin parámetros ni estado.
+    // SAFETY: no parameters and no state.
     unsafe { GetLogicalDrives() }
 }
 
@@ -38,7 +38,7 @@ pub fn letters_in(mask: u32) -> impl Iterator<Item = char> {
 
 pub fn kind(letter: char) -> Kind {
     let root = wide(&format!("{letter}:\\"));
-    // SAFETY: `root` termina en cero y vive durante la llamada.
+    // SAFETY: `root` is zero-terminated and lives during the call.
     match unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } {
         2 => Kind::Removable,
         3 => Kind::Fixed,
@@ -47,13 +47,13 @@ pub fn kind(letter: char) -> Kind {
     }
 }
 
-/// Datos de una unidad, o `None` si no tiene un medio legible.
+/// Data of a drive, or `None` if it has no readable medium.
 pub fn describe(letter: char) -> Option<Drive> {
     const PERSISTENT_ACLS: u32 = 8;
     let root = wide(&format!("{letter}:\\"));
     let (mut serial, mut flags, mut name) = (0, 0, [0u16; 64]);
-    // SAFETY: todos los punteros apuntan a variables locales vivas, y la
-    // longitud del búfer va incluida en la porción.
+    // SAFETY: all the pointers point to live local variables, and the length of
+    // the buffer is included in the slice.
     unsafe {
         GetVolumeInformationW(
             PCWSTR(root.as_ptr()),

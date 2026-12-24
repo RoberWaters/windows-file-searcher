@@ -1,9 +1,10 @@
-//! Lo que la ventana de búsqueda necesita del escritorio: mensajes, atajos,
-//! monitores, portapapeles, icono de la bandeja y preferencias visuales.
+//! What the search window needs from the desktop: messages, shortcuts, monitors,
+//! clipboard, tray icon and visual preferences.
 
 use crate::{os_error, wide};
 use std::io;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::time::Duration;
 use windows::UI::ViewManagement::{UIColorType, UISettings};
 use windows::Win32::Foundation::{
     FILETIME, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, SYSTEMTIME, WPARAM,
@@ -15,15 +16,17 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
-    SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetDoubleClickTime, GetKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0,
+    INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+    MOD_WIN, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL, VK_LWIN,
+    VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -34,9 +37,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, LoadIconW, MF_STRING, MSG, PostMessageW, SC_KEYMENU, SW_HIDE, SW_SHOW,
     SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetForegroundWindow, SetTimer, SetWindowPos,
     SetWindowsHookExW, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TrackPopupMenu, WH_KEYBOARD_LL,
-    WM_ACTIVATE, WM_APP, WM_CHAR, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSCOMMAND,
-    WM_SYSKEYDOWN, WM_TIMER,
+    WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER,
 };
 use windows::core::PCWSTR;
 
@@ -44,31 +47,31 @@ const WM_NEWS: u32 = WM_APP + 1;
 const WM_SUMMON: u32 = WM_APP + 2;
 const WM_TRAY: u32 = WM_APP + 3;
 
-/// Identificador de una ventana. Si ya no existe, las operaciones no hacen nada.
+/// Window identifier. If the window no longer exists, operations do nothing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Window(isize);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Input {
-    /// El atajo, u otra copia del programa, pide mostrar la ventana.
+    /// The shortcut, or another copy of the program, asks to show the window.
     Summon,
-    /// Hay novedades de otro hilo: ver [`Window::notify`].
+    /// There is news from another thread: see [`Window::notify`].
     News,
-    /// Una unidad UTF-16; los caracteres raros llegan en dos.
+    /// A UTF-16 unit; rare characters arrive as two.
     Char(u16),
     Key(Key),
-    /// Posición en píxeles dentro de la ventana.
+    /// Position in pixels inside the window.
     MouseMove(f32, f32),
     MouseDown(f32, f32),
-    /// Giros de la rueda; positivo hacia arriba.
+    /// Wheel notches; positive is upwards.
     Wheel(f32),
     Deactivated,
     Timer,
-    /// Pudieron cambiar los colores del sistema.
+    /// The system colors may have changed.
     Settings,
     TrayClick,
     TrayMenu,
-    /// Soltar Alt no debe abrir el menú de la ventana, que no tiene.
+    /// Releasing Alt must not open the window menu, as it has none.
     MenuKey,
 }
 
@@ -80,7 +83,7 @@ pub struct Key {
     pub alt: bool,
 }
 
-/// Interpreta un mensaje de la ventana. Los que no interesan dan `None`.
+/// Interprets a window message. Those of no interest give `None`.
 pub fn decode(message: u32, w: usize, l: isize) -> Option<Input> {
     let at = || (l as i16 as f32, (l >> 16) as i16 as f32);
     Some(match message {
@@ -110,11 +113,11 @@ pub fn decode(message: u32, w: usize, l: isize) -> Option<Input> {
 }
 
 fn is_down(k: VIRTUAL_KEY) -> bool {
-    // SAFETY: solo consulta el estado del teclado de este hilo.
+    // SAFETY: only queries the keyboard state of this thread.
     unsafe { GetKeyState(i32::from(k.0)) < 0 }
 }
 
-/// Atajo de teclado global.
+/// Global keyboard shortcut.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Shortcut {
     pub alt: bool,
@@ -124,7 +127,7 @@ pub struct Shortcut {
     pub key: u16,
 }
 
-/// Zona de trabajo del monitor donde está el ratón, en píxeles, y su escala.
+/// Work area of the monitor under the mouse, in pixels, and its scale.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Monitor {
     pub x: i32,
@@ -143,57 +146,62 @@ impl Window {
         HWND(self.0 as *mut _)
     }
 
-    /// Busca la ventana de otra copia del programa por su título.
+    /// Finds the window of another copy of the program by its title.
     pub fn find(title: &str) -> Option<Self> {
         let title = wide(title);
-        // SAFETY: `title` termina en cero y vive durante la llamada.
+        // SAFETY: `title` is zero-terminated and lives during the call.
         let w = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) }.ok()?;
         Some(Window(w.0 as isize))
     }
 
     fn post(self, message: u32) {
-        // SAFETY: el mensaje no lleva punteros. Con una ventana cerrada, falla.
+        // SAFETY: the message carries no pointers. With a closed window, it fails.
         let _ = unsafe { PostMessageW(Some(self.raw()), message, WPARAM(0), LPARAM(0)) };
     }
 
-    /// Hace que la ventana reciba [`Input::News`]. Sirve desde cualquier hilo.
+    /// Makes the window receive [`Input::News`]. Works from any thread.
     pub fn notify(self) {
         self.post(WM_NEWS);
     }
 
-    /// Hace que la ventana reciba [`Input::Summon`].
+    /// Makes the window receive [`Input::Summon`].
     pub fn summon(self) {
         allow_foreground();
         self.post(WM_SUMMON);
     }
 
-    /// La muestra encima de las demás y le da el teclado.
+    /// Asks the program that owns this window to exit.
+    pub fn close(self) {
+        self.post(WM_CLOSE);
+    }
+
+    /// Shows it above the others and gives it the keyboard.
     pub fn show(self) {
-        // SAFETY: con identificadores no válidos, ambas fallan sin consecuencias.
+        // SAFETY: with invalid handles, both fail without consequences.
         unsafe {
             let _ = ShowWindow(self.raw(), SW_SHOW);
             if !SetForegroundWindow(self.raw()).as_bool() {
-                // Windows solo cede el teclado a quien ha tenido actividad: una
-                // tecla sin función basta.
+                // Windows only hands the keyboard to whoever has had recent activity:
+                // a key with no function is enough.
                 tap_nothing();
                 let _ = SetForegroundWindow(self.raw());
             }
         }
     }
 
-    /// La muestra sin quitar el teclado a nadie. Solo para medir.
+    /// Shows it without taking the keyboard from anyone. Only for measuring.
     pub fn show_quietly(self) {
-        // SAFETY: como en `show`.
+        // SAFETY: as in `show`.
         let _ = unsafe { ShowWindow(self.raw(), SW_SHOWNOACTIVATE) };
     }
 
     pub fn hide(self) {
-        // SAFETY: como en `show`.
+        // SAFETY: as in `show`.
         let _ = unsafe { ShowWindow(self.raw(), SW_HIDE) };
     }
 
     pub fn place(self, x: i32, y: i32, width: i32, height: i32) {
-        // SAFETY: como en `show`.
+        // SAFETY: as in `show`.
         let _ = unsafe {
             SetWindowPos(
                 self.raw(),
@@ -207,9 +215,9 @@ impl Window {
         };
     }
 
-    /// Envía [`Input::Timer`] cada tantos milisegundos, o deja de hacerlo.
+    /// Sends [`Input::Timer`] every so many milliseconds, or stops doing so.
     pub fn set_timer(self, millis: Option<u32>) {
-        // SAFETY: temporizador propio, sin función asociada.
+        // SAFETY: our own timer, with no callback.
         unsafe {
             match millis {
                 Some(ms) => {
@@ -222,8 +230,10 @@ impl Window {
         }
     }
 
-    /// Falla si otro programa ya usa el atajo.
+    /// Replaces the shortcut. Fails, leaving none, if another program uses it.
     pub fn register(self, s: Shortcut) -> io::Result<()> {
+        // SAFETY: without a previous shortcut, it fails and nothing happens.
+        let _ = unsafe { UnregisterHotKey(Some(self.raw()), 1) };
         let mut m = MOD_NOREPEAT;
         for (on, bit) in [
             (s.alt, MOD_ALT),
@@ -235,16 +245,16 @@ impl Window {
                 m = HOT_KEY_MODIFIERS(m.0 | bit.0);
             }
         }
-        // SAFETY: Windows retira el atajo al cerrarse la ventana.
+        // SAFETY: Windows removes the shortcut when the window closes.
         unsafe { RegisterHotKey(Some(self.raw()), 1, m, u32::from(s.key)) }.map_err(os_error)
     }
 
     pub fn copy(self, text: &str) -> io::Result<()> {
         let text = wide(text);
         let _open = Clipboard::open(self)?;
-        // SAFETY: el bloque tiene el tamaño del texto, y solo se escribe mientras
-        // está bloqueado. Si el portapapeles lo acepta pasa a ser suyo; si no, se
-        // libera aquí.
+        // SAFETY: the block has the size of the text, and is only written while it is
+        // locked. If the clipboard accepts it, it becomes the clipboard's; if not, it
+        // is freed here.
         unsafe {
             EmptyClipboard().map_err(os_error)?;
             let block =
@@ -266,8 +276,8 @@ impl Window {
 
     pub fn paste(self) -> Option<String> {
         let _open = Clipboard::open(self).ok()?;
-        // SAFETY: el bloque es del portapapeles y no cambia mientras esté abierto.
-        // No se lee más allá de su tamaño.
+        // SAFETY: the block belongs to the clipboard and does not change while it is
+        // open. Nothing is read beyond its size.
         unsafe {
             let block = HGLOBAL(GetClipboardData(CF_UNICODETEXT).ok()?.0);
             let p = GlobalLock(block).cast::<u16>();
@@ -281,7 +291,7 @@ impl Window {
         }
     }
 
-    /// Pone el icono junto al reloj.
+    /// Puts the icon next to the clock.
     pub fn add_tray(self, tip: &str) {
         let mut d = self.tray();
         d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
@@ -289,15 +299,19 @@ impl Window {
         for (to, from) in d.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
             *to = from;
         }
-        // SAFETY: `d` declara su tamaño y el icono es uno compartido del sistema.
+        // SAFETY: `d` declares its size. The icon is the first one of this program or,
+        // if it has none, a system one; both are shared and are not freed.
         unsafe {
-            d.hIcon = LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
+            let me = GetModuleHandleW(PCWSTR::null()).unwrap_or_default();
+            d.hIcon = LoadIconW(Some(me.into()), PCWSTR(1 as _))
+                .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+                .unwrap_or_default();
             let _ = Shell_NotifyIconW(NIM_ADD, &d);
         }
     }
 
     pub fn remove_tray(self) {
-        // SAFETY: identifica el icono que añadió esta ventana.
+        // SAFETY: identifies the icon that this window added.
         let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &self.tray()) };
     }
 
@@ -310,10 +324,10 @@ impl Window {
         }
     }
 
-    /// Muestra un menú junto al ratón y devuelve la opción elegida.
+    /// Shows a menu next to the mouse and returns the chosen option.
     pub fn menu(self, options: &[&str]) -> Option<usize> {
-        // SAFETY: el menú es nuestro y se destruye al final; los textos terminan
-        // en cero y Windows los copia.
+        // SAFETY: the menu is ours and is destroyed at the end; the texts are
+        // zero-terminated and Windows copies them.
         unsafe {
             let menu = CreatePopupMenu().ok()?;
             for (i, o) in options.iter().enumerate() {
@@ -321,7 +335,7 @@ impl Window {
                 let _ = AppendMenuW(menu, MF_STRING, i + 1, PCWSTR(o.as_ptr()));
             }
             let at = cursor();
-            // Sin esto, el menú no se cierra al pulsar fuera.
+            // Without this, the menu does not close when clicking outside it.
             let _ = SetForegroundWindow(self.raw());
             let flags = TPM_RETURNCMD | TPM_NONOTIFY;
             let chosen = TrackPopupMenu(menu, flags, at.x, at.y, None, self.raw(), None);
@@ -337,7 +351,7 @@ struct Clipboard;
 
 impl Clipboard {
     fn open(w: Window) -> io::Result<Self> {
-        // SAFETY: se cierra al soltar el objeto devuelto.
+        // SAFETY: it is closed when the returned object is dropped.
         unsafe { OpenClipboard(Some(w.raw())) }.map_err(os_error)?;
         Ok(Clipboard)
     }
@@ -345,19 +359,19 @@ impl Clipboard {
 
 impl Drop for Clipboard {
     fn drop(&mut self) {
-        // SAFETY: lo abrió este hilo.
+        // SAFETY: this thread opened it.
         let _ = unsafe { CloseClipboard() };
     }
 }
 
-/// Permite que el programa que se abra a continuación pase al frente.
+/// Allows the program opened next to come to the front.
 pub fn allow_foreground() {
-    // SAFETY: sin punteros.
+    // SAFETY: no pointers.
     let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
 }
 
 fn tap_nothing() {
-    // Código sin asignar: ninguna aplicación reacciona a él.
+    // Unassigned code: no application reacts to it.
     let key = |flags| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -369,13 +383,19 @@ fn tap_nothing() {
         },
     };
     let keys = [key(Default::default()), key(KEYEVENTF_KEYUP)];
-    // SAFETY: las entradas están completas y se indica su tamaño.
+    // SAFETY: the inputs are complete and their size is given.
     unsafe { SendInput(&keys, size_of::<INPUT>() as i32) };
+}
+
+/// How long the user takes, at most, between the two clicks of a double click.
+pub fn double_click_time() -> Duration {
+    // SAFETY: no arguments.
+    Duration::from_millis(unsafe { GetDoubleClickTime() }.into())
 }
 
 fn cursor() -> POINT {
     let mut p = POINT::default();
-    // SAFETY: puntero de salida válido.
+    // SAFETY: valid output pointer.
     let _ = unsafe { GetCursorPos(&mut p) };
     p
 }
@@ -386,7 +406,7 @@ pub fn monitor() -> Monitor {
         ..Default::default()
     };
     let (mut dpi, mut same) = (96, 96);
-    // SAFETY: punteros de salida válidos, y `info` declara su tamaño.
+    // SAFETY: valid output pointers, and `info` declares its size.
     unsafe {
         let m = MonitorFromPoint(cursor(), MONITOR_DEFAULTTONEAREST);
         let _ = GetMonitorInfoW(m, &mut info);
@@ -402,7 +422,7 @@ pub fn monitor() -> Monitor {
     }
 }
 
-/// Preferencias visuales del usuario.
+/// The user's visual preferences.
 pub struct Preferences(Option<UISettings>);
 
 impl Preferences {
@@ -418,7 +438,7 @@ impl Preferences {
         color.is_some_and(|c| u32::from(c.R) + u32::from(c.G) + u32::from(c.B) < 384)
     }
 
-    /// Si se han activado los efectos de transparencia.
+    /// Whether transparency effects are turned on.
     pub fn transparency(&self) -> bool {
         self.0
             .as_ref()
@@ -433,13 +453,13 @@ impl Default for Preferences {
     }
 }
 
-/// Si Windows está en español.
+/// Whether Windows is in Spanish.
 pub fn spanish() -> bool {
-    // SAFETY: sin argumentos. Los 10 bits bajos son el idioma; 0x0A es español.
+    // SAFETY: no arguments. The low 10 bits are the language; 0x0A is Spanish.
     unsafe { GetUserDefaultUILanguage() & 0x3FF == 0x0A }
 }
 
-/// Fecha y hora locales.
+/// Local date and time.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Local {
     pub year: u16,
@@ -449,7 +469,7 @@ pub struct Local {
     pub minute: u16,
 }
 
-/// Convierte segundos desde 1970 a la hora local.
+/// Converts seconds since 1970 to local time.
 pub fn local_time(unix: u32) -> Option<Local> {
     let t = (u64::from(unix) + 11_644_473_600) * 10_000_000;
     let t = FILETIME {
@@ -457,7 +477,7 @@ pub fn local_time(unix: u32) -> Option<Local> {
         dwHighDateTime: (t >> 32) as u32,
     };
     let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
-    // SAFETY: punteros válidos a estructuras propias.
+    // SAFETY: valid pointers to our own structures.
     unsafe {
         FileTimeToSystemTime(&t, &mut utc).ok()?;
         SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
@@ -473,15 +493,19 @@ pub fn local_time(unix: u32) -> Option<Local> {
 
 static HOOK_TARGET: AtomicIsize = AtomicIsize::new(0);
 
-/// Hace que Win+S muestre `w` en lugar de la búsqueda de Windows mientras el
-/// programa esté abierto. No cambia ningún ajuste del sistema.
+/// Makes Win+S show `w` instead of Windows Search while this program is open, or
+/// stops doing it. It changes no system setting.
 ///
-/// Usa un hilo propio: Windows espera a esta función en cada pulsación.
-pub fn take_win_s(w: Window) -> io::Result<()> {
-    HOOK_TARGET.store(w.0, Ordering::Relaxed);
+/// It uses its own thread: Windows waits for this function on every key press.
+pub fn take_win_s(w: Option<Window>) -> io::Result<()> {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    HOOK_TARGET.store(w.map_or(0, |w| w.0), Ordering::Relaxed);
+    if w.is_none() || STARTED.swap(true, Ordering::Relaxed) {
+        return Ok(());
+    }
     let run = || {
-        // SAFETY: `on_key` tiene la firma requerida y existe durante todo el
-        // programa. Windows retira el enlace cuando termina el hilo.
+        // SAFETY: `on_key` has the required signature and exists for the whole
+        // program. Windows removes the hook when the thread ends.
         unsafe {
             if SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), None, 0).is_ok() {
                 let mut m = MSG::default();
@@ -496,25 +520,26 @@ pub fn take_win_s(w: Window) -> io::Result<()> {
 }
 
 /// # Safety
-/// Solo la llama Windows, con los argumentos de WH_KEYBOARD_LL.
+/// Only Windows calls it, with the arguments of WH_KEYBOARD_LL.
 unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    // SAFETY: consulta sin punteros.
+    // SAFETY: query without pointers.
     let down = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(k.0)) } < 0;
-    if code >= 0 && w.0 as u32 == WM_KEYDOWN {
-        // SAFETY: con `code` ≥ 0, `l` apunta a esta estructura.
+    let target = HOOK_TARGET.load(Ordering::Relaxed);
+    if target != 0 && code >= 0 && w.0 as u32 == WM_KEYDOWN {
+        // SAFETY: with `code` ≥ 0, `l` points to this structure.
         let key = unsafe { (*(l.0 as *const KBDLLHOOKSTRUCT)).vkCode };
-        // Win+Mayús+S es la captura de pantalla.
+        // Win+Shift+S is the screen capture.
         if key == u32::from(b'S')
             && (down(VK_LWIN) || down(VK_RWIN))
             && !(down(VK_SHIFT) || down(VK_CONTROL) || down(VK_MENU))
         {
-            // Que Windows vea otra tecla evita que se abra Inicio al soltar Win.
+            // Letting Windows see another key stops Start from opening when Win is released.
             tap_nothing();
-            Window(HOOK_TARGET.load(Ordering::Relaxed)).post(WM_SUMMON);
+            Window(target).post(WM_SUMMON);
             return LRESULT(1);
         }
     }
-    // SAFETY: se pasan los argumentos recibidos.
+    // SAFETY: the received arguments are passed on.
     unsafe { CallNextHookEx(None, code, w, l) }
 }
 
@@ -523,7 +548,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interpreta_los_mensajes() {
+    fn decodes_the_messages() {
         let at = |x: i16, y: i16| (x as u16 as isize) | ((y as u16 as isize) << 16);
         assert_eq!(
             decode(WM_LBUTTONDOWN, 0, at(-3, 40)),
@@ -536,8 +561,8 @@ mod tests {
     }
 
     #[test]
-    fn convierte_fechas() {
-        // 2024-07-01 12:00 UTC: en cualquier zona es 30 de junio, 1 o 2 de julio.
+    fn converts_dates() {
+        // 2024-07-01 12:00 UTC: in any time zone it is 30 June, 1 or 2 July.
         let t = local_time(1_719_835_200).unwrap();
         assert_eq!(t.year, 2024);
         assert!((t.month, t.day) == (7, 1) || (t.month, t.day) == (7, 2));

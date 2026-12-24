@@ -1,15 +1,19 @@
-//! Une la ventana de Windows con el estado, el dibujo y las tareas.
+//! Ties the Windows window to the state, the drawing and the tasks.
 
-use crate::app::{Action, App, BAR, Content, Service, WIDTH};
+use crate::app::{Action, App, BAR, Content, PAGE_DOWN, PAGE_UP, Service, WIDTH};
 use crate::config::{self, Config};
-use crate::tasks::{News, Tasks};
+use crate::panel::{Change, Panel};
+use crate::tasks::{News, Tasks, USAGE};
 use crate::usage::Usage;
-use crate::view::{Look, View};
+use crate::view::{Look, PANE, View, on_gear};
 use buscador_win::calendar::calendar;
 use buscador_win::desktop::{
-    self, Input, Monitor, Preferences, Window as Handle, allow_foreground, monitor, take_win_s,
+    self, Input, Monitor, Preferences, Window as Handle, allow_foreground, double_click_time,
+    monitor, take_win_s,
 };
 use buscador_win::process;
+use buscador_win::setup::{WINDOW_TITLE as TITLE, set_startup, startup_link};
+use buscador_win::shell::Shell;
 use buscador_win::stage::Stage;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,20 +22,22 @@ use windows_canvas::{GpuDevice, SwapChain};
 use windows_core::{IUnknown, Result};
 use windows_window::Window;
 
-const TITLE: &str = "Buscador — ventana de búsqueda";
-/// Espacio para la sombra alrededor del panel.
+/// Room for the shadow around the panel.
 const MARGIN: f32 = 64.0;
-/// Parpadeo del cursor, y también cada cuánto se reintenta la conexión.
+/// Caret blink, and also how often the connection is retried.
 const BLINK: u32 = 530;
-/// Cada cuánto se buscan aplicaciones nuevas, y solo al mostrar la ventana.
+/// How often new applications are looked for, and only when showing the window.
 const APPS_EVERY: Duration = Duration::from_secs(120);
 
-/// Carpeta del índice de texto, dentro de la del programa.
-const CONTENT: &str = "contenido";
+/// Folder of the text index, inside the program's folder.
+const CONTENT: &str = "content";
+
+/// Ctrl and this key open the settings.
+const COMMA: u16 = 0xBC;
 
 const WS_POPUP: u32 = 0x8000_0000;
 const WS_EX_TOPMOST: u32 = 0x8;
-/// No aparece en la barra de tareas ni con Alt+Tab.
+/// It does not appear in the taskbar or with Alt+Tab.
 const WS_EX_TOOLWINDOW: u32 = 0x80;
 
 struct Graphics {
@@ -52,17 +58,26 @@ pub struct Ui {
     look: Look,
     visible: bool,
     high_half: Option<u16>,
-    /// Altura del panel ya aplicada a la composición.
+    /// Panel height already applied to the composition.
     height: f32,
-    /// Lo que tardó el servicio en la última búsqueda.
+    /// How long the service took in the last search.
     pub micros: u32,
     apps_at: Instant,
+    /// The settings, while they are open.
+    pub panel: Option<Panel>,
+    /// When and where the last click was, to recognise a double click.
+    clicked: Option<(Instant, f32, f32)>,
+    /// Horizontal position of the pointer.
+    pointer: f32,
 }
 
-pub fn run() -> Result<()> {
-    // Una sola copia: la segunda solo muestra la primera.
+/// Opens the program; with `visible`, it also shows the window.
+pub fn run(visible: bool) -> Result<()> {
+    // A single copy: the second one only shows the first.
     if let Some(w) = Handle::find(TITLE) {
-        w.summon();
+        if visible {
+            w.summon();
+        }
         return Ok(());
     }
     let ui: Rc<RefCell<Option<Ui>>> = Rc::default();
@@ -74,10 +89,10 @@ pub fn run() -> Result<()> {
         if u.handle.register(u.config.shortcut).is_err() {
             u.handle.remove_tray();
             u.handle
-                .add_tray(&format!("Buscador: {}", u.config.lang.hotkey_taken()));
+                .add_tray(&format!("Buscador: {}", u.app.lang.hotkey_taken()));
         }
         if u.config.win_s {
-            let _ = take_win_s(u.handle);
+            let _ = take_win_s(Some(u.handle));
         }
         if let Some(dir) = config::path(CONTENT) {
             if u.config.content {
@@ -86,8 +101,10 @@ pub fn run() -> Result<()> {
                 u.tasks.forget_content(dir);
             }
         }
-        // Se muestra al abrir el programa, para que se vea que está en marcha.
-        u.show(true);
+        // This way it can be seen that it is running.
+        if visible {
+            u.show(true);
+        }
     }
     windows_window::run();
     if let Some(u) = ui.borrow().as_ref() {
@@ -105,7 +122,7 @@ pub fn create(ui: &Rc<RefCell<Option<Ui>>>) -> Result<Window> {
         .visible(false)
         .on_message(move |_, message, w, l| {
             let input = desktop::decode(message, w, l)?;
-            // Los mensajes que llegan durante la creación no interesan.
+            // Messages that arrive during creation are of no interest.
             let mut slot = ui.try_borrow_mut().ok()?;
             slot.as_mut()?.handle(input).then_some(0)
         })
@@ -116,14 +133,18 @@ impl Ui {
     pub fn new(window: &Window) -> Result<Self> {
         let handle = Handle::new(window.hwnd());
         let config = config::load();
-        // Oculta no gasta nada, y al llamarla debe responder al instante.
+        // Hidden it uses nothing, and when called it must respond instantly.
         process::set_full_speed(true);
-        let content = config.content.then(|| config::path(CONTENT)).flatten();
-        let mut app = App::new(config.lang);
-        if content.is_some() {
+        let mut app = App::new(config.lang());
+        app.one_click = config.one_click;
+        app.click_previews = config.preview;
+        let mut tasks = Tasks::new(handle)?;
+        if config.content
+            && let Some(dir) = config::path(CONTENT)
+        {
             app.content = Content::Reading;
+            tasks.use_content(dir);
         }
-        let tasks = Tasks::new(handle, config.lang, content)?;
         let mut ui = Ui {
             handle,
             config,
@@ -138,20 +159,24 @@ impl Ui {
                 dark: true,
                 blurred: false,
                 caret: true,
+                gear: false,
             },
             visible: false,
             high_half: None,
             height: 0.0,
             micros: 0,
             apps_at: Instant::now(),
+            panel: None,
+            clicked: None,
+            pointer: 0.0,
         };
         if ui.config.history {
-            let text = config::path("uso.txt").and_then(|p| std::fs::read_to_string(p).ok());
+            let text = config::path(USAGE).and_then(|p| std::fs::read_to_string(p).ok());
             ui.app.usage = Some(Usage::parse(&text.unwrap_or_default()));
         }
         ui.style()?;
         ui.tasks.apps();
-        ui.tasks.home();
+        ui.tasks.home(ui.app.lang);
         ui.recent();
         ui.tasks.check();
         ui.draw();
@@ -188,8 +213,8 @@ impl Ui {
         Ok(())
     }
 
-    /// Dibuja el estado actual. Si la tarjeta gráfica se reinicia, vuelve a
-    /// empezar una vez; un fallo repetido se reintenta con la siguiente tecla.
+    /// Draws the current state. If the graphics card resets, it starts over once;
+    /// a repeated failure is retried with the next key.
     pub fn draw(&mut self) {
         for _ in 0..2 {
             if self.graphics.is_none() && self.graphics().is_err() {
@@ -211,10 +236,11 @@ impl Ui {
         };
         {
             let session = g.chain.begin_draw()?;
-            self.view.draw(&session, &self.app, &self.look)?;
+            self.view
+                .draw(&session, &self.app, self.panel.as_ref(), &self.look)?;
         }
         let done = g.chain.present()?;
-        let h = self.app.height();
+        let h = self.panel_height();
         if h != self.height {
             let k = self.scale();
             let px = |v: f32| (v * k).round();
@@ -222,6 +248,13 @@ impl Ui {
             self.height = h;
         }
         Ok(done)
+    }
+
+    fn panel_height(&self) -> f32 {
+        match &self.panel {
+            Some(p) => BAR + p.height(),
+            None => self.app.height(),
+        }
     }
 
     pub fn show(&mut self, focus: bool) {
@@ -235,7 +268,7 @@ impl Ui {
         let px = |v: f32| (v * k).round() as i32;
         let (w, h) = (px(WIDTH + 2.0 * MARGIN), px(App::MAX_HEIGHT + 2.0 * MARGIN));
         let x = m.x + (m.width - w) / 2;
-        // Algo por encima del centro, y siempre dentro de la pantalla.
+        // Somewhat above the centre, and always within the screen.
         let free = (m.height - px(App::MAX_HEIGHT)).max(0);
         let y = m.y + (free * 2 / 5).min(m.height / 4) - px(MARGIN);
         self.handle.place(x, y, w, h);
@@ -250,7 +283,7 @@ impl Ui {
         self.handle.set_timer(Some(BLINK));
         self.app.calendar = calendar();
         self.tasks.check();
-        self.tasks.home();
+        self.tasks.home(self.app.lang);
         self.recent();
         if self.apps_at.elapsed() > APPS_EVERY {
             self.apps_at = Instant::now();
@@ -268,13 +301,17 @@ impl Ui {
         self.handle.hide();
         self.handle.set_timer(None);
         self.visible = false;
+        // The settings never appear by themselves the next time.
+        self.panel = None;
+        self.clicked = None;
+        self.look.gear = false;
         self.app.reset();
         self.view.trim();
-        // Así la próxima vez ya está dibujada.
+        // This way it is already drawn next time.
         self.draw();
     }
 
-    /// Atiende un mensaje e indica si Windows debe darlo por tratado.
+    /// Handles a message and says whether Windows should consider it dealt with.
     pub fn handle(&mut self, input: Input) -> bool {
         match input {
             Input::Summon if self.visible => self.hide(),
@@ -299,40 +336,71 @@ impl Ui {
                 return false;
             }
             Input::TrayMenu => {
-                let l = self.config.lang;
-                match self.handle.menu(&[l.show(), l.quit()]) {
+                let l = self.app.lang;
+                match self.handle.menu(&[l.show(), l.settings(), l.quit()]) {
                     Some(0) => self.show(true),
+                    Some(1) => {
+                        self.show(true);
+                        self.open_settings();
+                    }
                     Some(_) => windows_window::quit(),
                     None => {}
                 }
             }
-            // Evita el pitido y el menú de sistema de la ventana.
+            // Prevents the beep and the window's system menu.
             Input::MenuKey => {}
+            Input::Char(_) if self.panel.is_some() => {}
             Input::Char(c) => self.char(c),
             Input::Key(k) => {
-                // Alt+F4 lo atiende Windows, que cerraría el programa: aquí solo
-                // oculta la ventana.
+                // Alt+F4 is handled by Windows, which would close the program: here it only
+                // hides the window.
                 if k.alt && k.code == 0x73 {
                     self.hide();
                     return true;
                 }
-                let actions = self.app.key(k);
-                self.act(actions);
-                // Windows convierte las teclas en caracteres aparte.
+                self.clicked = None;
+                if let Some(p) = &mut self.panel {
+                    let change = p.key(k);
+                    self.apply(change);
+                } else if k.code == COMMA && k.ctrl && !k.alt {
+                    self.open_settings();
+                } else if self.app.preview.is_some() && matches!(k.code, PAGE_UP | PAGE_DOWN) {
+                    self.scroll_preview(if k.code == PAGE_DOWN { 300.0 } else { -300.0 });
+                } else {
+                    let actions = self.app.key(k);
+                    self.act(actions);
+                }
+                // Windows turns keys into characters separately.
                 return !k.alt;
             }
             Input::MouseMove(x, y) => {
                 let (x, y) = self.inside(x, y);
-                let hover = self.app.row_at(x, y);
-                if hover != self.app.hover {
-                    self.app.hover = hover;
+                let gear = on_gear(x, y);
+                let mut changed = gear != self.look.gear;
+                self.look.gear = gear;
+                let (hover, now) = match &mut self.panel {
+                    Some(p) => (p.line_at(y - BAR), &mut p.hover),
+                    None => (self.app.row_at(x, y), &mut self.app.hover),
+                };
+                changed |= hover != *now;
+                *now = hover;
+                self.pointer = x;
+                if changed {
                     self.draw();
                 }
             }
             Input::MouseDown(x, y) => self.click(x, y),
             Input::Wheel(n) => {
-                self.app.scroll_by(-n * 90.0);
-                self.draw();
+                let d = -n * 90.0;
+                if let Some(p) = &mut self.panel {
+                    p.scroll_by(d);
+                    self.draw();
+                } else if self.app.preview.is_some() && self.pointer > self.app.list_width() {
+                    self.scroll_preview(d);
+                } else {
+                    self.app.scroll_by(d);
+                    self.draw();
+                }
             }
         }
         true
@@ -343,23 +411,142 @@ impl Ui {
         (x / k - MARGIN, y / k - MARGIN)
     }
 
-    fn click(&mut self, x: f32, y: f32) {
+    pub fn click(&mut self, x: f32, y: f32) {
         let (x, y) = self.inside(x, y);
-        if !(0.0..WIDTH).contains(&x) || !(0.0..self.app.height()).contains(&y) {
-            // La sombra pertenece a la ventana, pero para quien la usa es fuera.
+        let near = |a: f32, b: f32| (a - b).abs() < 4.0;
+        let double = self.clicked.take().is_some_and(|(at, x0, y0)| {
+            at.elapsed() < double_click_time() && near(x, x0) && near(y, y0)
+        });
+        if !(0.0..WIDTH).contains(&x) || !(0.0..self.panel_height()).contains(&y) {
+            // The shadow belongs to the window, but to the user it is outside.
             self.hide();
+        } else if on_gear(x, y) {
+            if self.panel.take().is_none() {
+                self.open_settings();
+            }
+            self.draw();
+        } else if let Some(p) = &mut self.panel {
+            let change = if y < BAR {
+                Some(Change::Close)
+            } else {
+                p.click(x, y - BAR)
+            };
+            self.apply(change);
         } else if y < BAR {
             let at = self.view.caret_at(&self.app, x);
             self.app.field.place(at, false);
             self.act(Vec::new());
+        } else if let Some(forward) = self.app.pager_at(x, y) {
+            let actions = self.app.turn_page(forward);
+            self.act(actions);
+        } else if double {
+            // The preview may have appeared under the pointer after the first click.
+            // With one click to open, the second one is not for what came next.
+            if !self.app.one_click {
+                let actions = self.app.double_click();
+                self.act(actions);
+            }
         } else if let Some(row) = self.app.row_at(x, y) {
+            self.clicked = Some((Instant::now(), x, y));
             let actions = self.app.click(row);
             self.act(actions);
+        } else if self.app.preview.is_some() && x > self.app.list_width() {
+            self.clicked = Some((Instant::now(), x, y));
         }
     }
 
+    fn scroll_preview(&mut self, d: f32) {
+        let actions = self.app.scroll_preview(d, self.view.page_hidden());
+        self.act(actions);
+    }
+
+    // --- Settings ---
+
+    pub fn open_settings(&mut self) {
+        let startup = startup_link().is_ok_and(|l| l.exists());
+        self.panel = Some(Panel::new(self.config.clone(), startup));
+        self.draw();
+    }
+
+    /// Applies what was changed in the settings, at once.
+    fn apply(&mut self, change: Option<Change>) {
+        match change {
+            None => {}
+            Some(Change::Close) => self.panel = None,
+            Some(Change::Startup(on)) => {
+                let program = std::env::current_exe();
+                if program.and_then(|p| set_startup(on, &p)).is_err()
+                    && let Some(p) = &mut self.panel
+                {
+                    p.startup = !on;
+                    p.build();
+                }
+            }
+            Some(Change::ClearHistory) => {
+                self.app.usage = Some(Usage::default());
+                self.tasks.remember(String::new());
+                self.app.catalog.set_recent(Vec::new());
+            }
+            Some(Change::AddFolder) => {
+                let folder = Shell::new().ok().and_then(|s| s.pick_folder(self.handle));
+                self.handle.show();
+                if let (Some(f), Some(p)) = (folder, &mut self.panel) {
+                    let change = p.add_folder(f);
+                    self.apply(change);
+                }
+            }
+            Some(Change::Config(new)) => self.configure(*new),
+        }
+        self.draw();
+    }
+
+    fn configure(&mut self, mut new: Config) {
+        let old = self.config.clone();
+        if new.shortcut != old.shortcut && self.handle.register(new.shortcut).is_err() {
+            let _ = self.handle.register(old.shortcut);
+            new.shortcut = old.shortcut;
+            if let Some(p) = &mut self.panel {
+                p.config.shortcut = old.shortcut;
+                p.taken = true;
+                p.build();
+            }
+        }
+        if new.win_s != old.win_s {
+            let _ = take_win_s(new.win_s.then_some(self.handle));
+        }
+        if new.history != old.history {
+            self.app.usage = new.history.then(Usage::default);
+            self.tasks.remember(String::new());
+            self.app.catalog.set_recent(Vec::new());
+        }
+        if (new.content, &new.folders) != (old.content, &old.folders)
+            && let Some(dir) = config::path(CONTENT)
+        {
+            if !new.content {
+                self.app.content = Content::Off;
+                self.tasks.forget_content(dir);
+            } else {
+                if !old.content {
+                    self.app.content = Content::Reading;
+                    self.tasks.use_content(dir.clone());
+                }
+                self.tasks.keep_reading(dir, new.folders.clone());
+            }
+        }
+        self.app.one_click = new.one_click;
+        self.app.click_previews = new.preview;
+        self.config = new;
+        let lang = self.config.lang();
+        if lang != self.app.lang {
+            self.app.set_lang(lang);
+            self.tasks.home(lang);
+        }
+        let _ = self.style();
+        let _ = self.config.save();
+    }
+
     pub fn char(&mut self, unit: u16) {
-        // Los caracteres fuera del plano básico llegan en dos mitades.
+        // Characters outside the basic plane arrive in two halves.
         let units: Vec<u16> = self.high_half.take().into_iter().chain([unit]).collect();
         if (0xD800..0xDC00).contains(&unit) {
             self.high_half = Some(unit);
@@ -383,6 +570,10 @@ impl Ui {
                     self.tasks.search(id, text);
                 }
                 Action::List { id, path } => self.tasks.list(id, path),
+                Action::Preview { id, path, page } => {
+                    let width = (PANE * self.scale()).round() as u32;
+                    self.tasks.preview(id, path, page, width);
+                }
                 Action::Open(p) => {
                     allow_foreground();
                     self.tasks.open(p);
@@ -421,8 +612,8 @@ impl Ui {
         if all.is_empty() {
             return;
         }
-        // Con una respuesta en camino, los iconos se dibujan junto a ella: hacerlo
-        // antes la retrasaría un fotograma entero.
+        // With an answer on the way, icons are drawn together with it: doing so
+        // earlier would delay it a whole frame.
         let only_data = |n: &News| matches!(n, News::Icon { .. } | News::Apps(_) | News::Recent(_));
         let waiting = self.app.waiting();
         let mut changed = all
@@ -460,8 +651,8 @@ impl Ui {
                     }
                 }
                 News::Indexing(busy) => {
-                    // Al volver el servicio, o completarse el índice, se repite
-                    // la búsqueda que estuviera escrita.
+                    // When the service comes back, or the index is completed, whatever
+                    // search was typed is repeated.
                     let again = self.app.retry();
                     self.app.set_service(if busy {
                         Service::Indexing
@@ -473,6 +664,7 @@ impl Ui {
                 News::Offline => self.app.set_service(Service::Offline),
                 News::Listing { id, list } => actions.extend(self.app.set_listing(id, list)),
                 News::Icon { path, pixels } => self.view.set_icon(path, pixels),
+                News::Preview { id, glance } => self.app.set_preview(id, glance),
                 News::Home { favorites, drives } => self.app.set_home(favorites, drives),
                 News::Apps(all) => self.app.catalog.set_apps(all),
                 News::Recent(all) => self.app.catalog.set_recent(all),

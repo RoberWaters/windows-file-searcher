@@ -1,7 +1,7 @@
-//! Named pipes con acceso restringido.
+//! Named pipes with restricted access.
 //!
-//! Cada usuario autorizado tiene su propio pipe. Solo él y el sistema pueden
-//! abrirlo, nunca desde la red, y el cliente comprueba que lo creó el servicio.
+//! Each authorized user has their own pipe. Only that user and the system can
+//! open it, never from the network, and the client checks that the service created it.
 
 use crate::event::{Event, run};
 use crate::security::{Attributes, Token, owner};
@@ -23,12 +23,12 @@ use windows::Win32::System::Pipes::{
 use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 use windows::core::PCWSTR;
 
-/// Leer, escribir, leer atributos y permisos, y sincronizar. No incluye crear
-/// instancias del pipe, que permitiría suplantar al servicio.
+/// Read, write, read attributes and permissions, and synchronize. Does not include
+/// creating pipe instances, which would allow impersonating the service.
 const CLIENT_ACCESS: u32 = 0x0012_0183;
-/// Conexiones simultáneas por usuario.
+/// Simultaneous connections per user.
 const INSTANCES: u32 = 8;
-/// Tiempo máximo para que un cliente recoja una respuesta.
+/// Maximum time for a client to pick up a response.
 const WRITE_LIMIT: Duration = Duration::from_secs(5);
 
 const SYSTEM: &str = "S-1-5-18";
@@ -41,20 +41,20 @@ pub fn name_for(sid: &str) -> String {
 pub struct Listener {
     name: Vec<u16>,
     attributes: Attributes,
-    /// Instancia preparada para el siguiente cliente. Siempre existe una, así
-    /// que otro proceso nunca puede ocupar el nombre.
+    /// Instance prepared for the next client. There is always one, so another
+    /// process can never take the name.
     ready: OwnedHandle,
 }
 
 impl Listener {
-    /// Pipe para el usuario `sid`. Falla si ya existe, por si alguien se hubiera
-    /// adelantado.
+    /// Pipe for the user `sid`. Fails if it already exists, in case someone got
+    /// there first.
     pub fn new(sid: &str) -> io::Result<Self> {
         Self::named(&name_for(sid), sid)
     }
 
     pub fn named(name: &str, sid: &str) -> io::Result<Self> {
-        // Con «P» no hereda nada. NU son los accesos desde la red.
+        // With "P" nothing is inherited. NU is access from the network.
         let me = Token::current()?.sid()?;
         let owner = if me == SYSTEM { "O:SYG:SY" } else { "" };
         let attributes = Attributes::from_sddl(&format!(
@@ -69,19 +69,19 @@ impl Listener {
         })
     }
 
-    /// Espera a un cliente. Devuelve `Interrupted` si se activa `stop`.
+    /// Waits for a client. Returns `Interrupted` if `stop` is set.
     pub fn accept(&mut self, stop: &Event) -> io::Result<Connection> {
         let r = run(&self.ready, stop, None, |ov| {
-            // SAFETY: `run` mantiene `ov` hasta que termina la operación.
+            // SAFETY: `run` keeps `ov` until the operation finishes.
             unsafe { ConnectNamedPipe(raw(&self.ready), Some(ov)) }
         });
         match r {
             Ok(_) => {}
-            // Se conectó antes de que preguntáramos.
+            // It connected before we asked.
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED.0 as i32) => {}
             Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
             Err(e) => {
-                // El cliente se fue a medias: se necesita una instancia nueva.
+                // The client left halfway: a new instance is needed.
                 self.ready = self.next_instance(stop)?;
                 return Err(e);
             }
@@ -90,7 +90,7 @@ impl Listener {
         Ok(Connection(std::mem::replace(&mut self.ready, next)))
     }
 
-    /// Con todas las conexiones ocupadas, espera a que se libere una.
+    /// With all connections busy, waits for one to be freed.
     fn next_instance(&self, stop: &Event) -> io::Result<OwnedHandle> {
         loop {
             match instance(&self.name, &self.attributes, false) {
@@ -108,8 +108,8 @@ fn instance(name: &[u16], attributes: &Attributes, first: bool) -> io::Result<Ow
         mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
     }
     let sa = attributes.get();
-    // SAFETY: `name` termina en cero; `sa` y su descriptor viven durante la
-    // llamada, y el identificador devuelto es nuestro si es válido.
+    // SAFETY: `name` is zero-terminated; `sa` and its descriptor live during the
+    // call, and the returned handle is ours if it is valid.
     unsafe {
         let h = CreateNamedPipeW(
             PCWSTR(name.as_ptr()),
@@ -128,31 +128,31 @@ fn instance(name: &[u16], attributes: &Attributes, first: bool) -> io::Result<Ow
     }
 }
 
-/// Extremo de una conexión. Leer y escribir a la vez desde dos hilos es válido.
+/// One end of a connection. Reading and writing at once from two threads is valid.
 pub struct Connection(OwnedHandle);
 
 impl Connection {
-    /// Abre un pipe y comprueba que lo creó el servicio.
+    /// Opens a pipe and checks that the service created it.
     pub fn open(name: &str) -> io::Result<Self> {
         let c = Self::open_unchecked(name)?;
-        // Un proceso sin privilegios no puede crear objetos a nombre de SYSTEM
-        // ni de los administradores.
+        // An unprivileged process cannot create objects in the name of SYSTEM or of
+        // the administrators.
         if [SYSTEM, ADMINISTRATORS].contains(&owner(&c.0)?.as_str()) {
             Ok(c)
         } else {
             Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "el pipe no pertenece al servicio del buscador",
+                "the pipe does not belong to the Buscador service",
             ))
         }
     }
 
-    /// Se conecta sin comprobar quién atiende el pipe. Solo para pruebas.
+    /// Connects without checking who serves the pipe. Only for tests.
     pub fn open_unchecked(name: &str) -> io::Result<Self> {
         let name = wide(name);
-        // Con SECURITY_IDENTIFICATION el servidor puede saber quiénes somos y
-        // comprobar permisos, pero no actuar en nuestro nombre.
-        // SAFETY: `name` termina en cero; el identificador devuelto es nuestro.
+        // With SECURITY_IDENTIFICATION the server can know who we are and check
+        // permissions, but not act on our behalf.
+        // SAFETY: `name` is zero-terminated; the returned handle is ours.
         unsafe {
             CreateFileW(
                 PCWSTR(name.as_ptr()),
@@ -168,17 +168,17 @@ impl Connection {
         }
     }
 
-    /// Identidad del cliente. Solo tiene sentido en el servidor, después de
-    /// haber leído algún mensaje.
+    /// Identity of the client. Only meaningful on the server, after having read some
+    /// message.
     pub fn client_token(&self) -> io::Result<Token> {
-        // SAFETY: el pipe es válido. Entre suplantar y revertir solo se abre el
-        // token, sin salidas anticipadas.
+        // SAFETY: the pipe is valid. Between impersonating and reverting, only the
+        // token is opened, with no early exits.
         unsafe {
             ImpersonateNamedPipeClient(raw(&self.0)).map_err(os_error)?;
             let mut h = Default::default();
             let r = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut h);
             if RevertToSelf().is_err() {
-                // Seguir con la identidad de otro sería inseguro.
+                // Carrying on with someone else's identity would be unsafe.
                 std::process::abort();
             }
             r.map_err(os_error)?;
@@ -186,9 +186,9 @@ impl Connection {
         }
     }
 
-    /// Corta la conexión desde el servidor, aunque otro hilo esté leyendo.
+    /// Cuts the connection from the server, even if another thread is reading.
     pub fn disconnect(&self) {
-        // SAFETY: el pipe es válido. Si ya estaba cortado, no ocurre nada.
+        // SAFETY: the pipe is valid. If it was already disconnected, nothing happens.
         let _ = unsafe { DisconnectNamedPipe(raw(&self.0)) };
     }
 
@@ -199,7 +199,7 @@ impl Connection {
         limit: Option<Duration>,
     ) -> io::Result<usize> {
         run(&self.0, stop, limit, |ov| {
-            // SAFETY: `run` no regresa hasta que el sistema deja de usar `buf`.
+            // SAFETY: `run` does not return until the system stops using `buf`.
             unsafe { ReadFile(raw(&self.0), Some(buf), None, Some(ov)) }
         })
     }
@@ -219,7 +219,7 @@ impl Connection {
         Ok(())
     }
 
-    /// Lee un mensaje completo, de como mucho `max` bytes.
+    /// Reads a complete message, of at most `max` bytes.
     pub fn read_frame(
         &self,
         max: usize,
@@ -233,7 +233,7 @@ impl Connection {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut body = vec![0; n];
-        // Un mensaje empezado debe terminar pronto.
+        // A message already started must finish soon.
         self.read_exact(&mut body, stop, Some(WRITE_LIMIT))?;
         Ok(body)
     }
@@ -241,7 +241,7 @@ impl Connection {
     pub fn write(&self, mut b: &[u8], stop: &Event) -> io::Result<()> {
         while !b.is_empty() {
             let n = run(&self.0, stop, Some(WRITE_LIMIT), |ov| {
-                // SAFETY: `run` no regresa hasta que el sistema deja de usar `b`.
+                // SAFETY: `run` does not return until the system stops using `b`.
                 unsafe { WriteFile(raw(&self.0), Some(b), None, Some(ov)) }
             })?;
             if n == 0 {
@@ -253,7 +253,7 @@ impl Connection {
     }
 }
 
-/// Indica si el error significa que el servicio no está disponible.
+/// Tells whether the error means that the service is not available.
 pub fn is_absent(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::NotFound
 }
@@ -269,21 +269,21 @@ mod tests {
     }
 
     fn name(n: &str) -> String {
-        format!(r"\\.\pipe\Buscador-prueba-{}-{n}", std::process::id())
+        format!(r"\\.\pipe\Buscador-test-{}-{n}", std::process::id())
     }
 
     #[test]
-    fn conversa_e_identifica_al_cliente() {
+    fn talks_to_and_identifies_the_client() {
         let (name, stop) = (name("a"), Event::new().unwrap());
         let mut l = Listener::named(&name, &me()).unwrap();
-        // El nombre ya está ocupado: nadie puede suplantarlo.
+        // The name is already taken: nobody can impersonate it.
         assert!(Listener::named(&name, &me()).is_err());
         std::thread::scope(|s| {
             s.spawn(|| {
                 let c = Connection::open_unchecked(&name).unwrap();
                 c.write(&[3, 0, 0, 0, 7, 8, 9], &stop).unwrap();
                 assert_eq!(c.read_frame(10, &stop, None).unwrap(), [1]);
-                // El servidor corta la conexión.
+                // The server cuts the connection.
                 assert!(c.read_frame(10, &stop, None).is_err());
             });
             let c = l.accept(&stop).unwrap();
@@ -295,19 +295,19 @@ mod tests {
             assert!(!can("O:SYG:SYD:(A;;FA;;;SY)"));
             assert!(!can(&format!("O:SYG:SYD:(D;;FA;;;{0})(A;;FA;;;{0})", me())));
             assert!(!can("O:SYG:SYD:"));
-            // Listar sin sincronizar, como en algunas carpetas del sistema.
+            // Listing without synchronizing, as in some system folders.
             assert!(!can("O:SYG:SYD:P(A;OICI;CCDCSWWPLORC;;;WD)"));
             c.write(&[1, 0, 0, 0, 1], &stop).unwrap();
-            // Desconectar descarta lo que el cliente no haya leído.
+            // Disconnecting discards whatever the client has not read.
             std::thread::sleep(Duration::from_millis(100));
             c.disconnect();
         });
     }
 
-    /// Compara nuestra decisión con lo que ocurre al abrir cada carpeta real.
+    /// Compares our decision with what happens when opening each real folder.
     #[test]
-    #[ignore = "recorre el disco durante un minuto"]
-    fn coincide_con_lo_que_permite_windows() {
+    #[ignore = "walks the disk for a minute"]
+    fn matches_what_windows_allows() {
         use std::os::windows::fs::OpenOptionsExt;
         const READ_CONTROL: u32 = 0x2_0000;
         const BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -347,24 +347,24 @@ mod tests {
             }
         }
         println!(
-            "{open} abiertas, {closed} cerradas, {unknown} sin permisos legibles, {} pendientes",
+            "{open} open, {closed} closed, {unknown} without readable permissions, {} pending",
             queue.len()
         );
         for (allowed, dir) in wrong.iter().take(20) {
             println!(
-                "  Windows {allowed}, filtro {}: {}",
+                "  Windows {allowed}, filter {}: {}",
                 !allowed,
                 dir.display()
             );
         }
-        println!("{} discrepancias", wrong.len());
-        assert!(wrong.iter().all(|w| w.0), "el filtro muestra de más");
+        println!("{} mismatches", wrong.len());
+        assert!(wrong.iter().all(|w| w.0), "the filter shows too much");
     }
 
     #[test]
-    fn rechaza_a_quien_no_esta_autorizado() {
+    fn rejects_unauthorized_users() {
         let name = name("b");
-        // Pipe para otro usuario, sin la excepción de quien ejecuta la prueba.
+        // Pipe for another user, without the exception for whoever runs the test.
         let sa = Attributes::from_sddl("D:P(A;;GA;;;SY)").unwrap();
         let _h = instance(&wide(&name), &sa, true).unwrap();
         let e = Connection::open_unchecked(&name).err().unwrap();
@@ -372,11 +372,11 @@ mod tests {
     }
 
     #[test]
-    fn el_cliente_no_se_fia_de_un_impostor() {
+    fn the_client_does_not_trust_an_impostor() {
         let name = name("c");
         let _l = Listener::named(&name, &me()).unwrap();
-        // Sin elevar, el dueño del pipe es el propio usuario, no el servicio.
-        // Con permisos de administrador el dueño sí es de confianza.
+        // Without elevation, the pipe owner is the user, not the service. With
+        // administrator rights the owner is trusted.
         let owner = owner(&_l.ready).unwrap();
         assert_eq!(
             Connection::open(&name).is_ok(),
@@ -385,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn se_puede_interrumpir_y_acota_los_mensajes() {
+    fn can_be_interrupted_and_bounds_messages() {
         let (name, stop) = (name("d"), Event::new().unwrap());
         let mut l = Listener::named(&name, &me()).unwrap();
         let c = Connection::open_unchecked(&name).unwrap();

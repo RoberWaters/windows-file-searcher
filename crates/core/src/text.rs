@@ -1,11 +1,11 @@
-//! Conversión y normalización de nombres.
+//! Name conversion and normalization.
 //!
-//! NTFS guarda UTF-16 sin validar, así que un nombre puede contener sustitutos
-//! sueltos. Se conservan como WTF-8 para poder reconstruir la ruta exacta.
+//! NTFS stores unvalidated UTF-16, so a name can contain unpaired surrogates.
+//! They are kept as WTF-8 so that the exact path can be rebuilt.
 
 use unicode_normalization::UnicodeNormalization;
 
-/// Añade `name` a `out` codificado en WTF-8.
+/// Appends `name` to `out` encoded as WTF-8.
 pub fn push_wtf8(name: &[u16], out: &mut Vec<u8>) {
     let mut buf = [0u8; 4];
     for r in char::decode_utf16(name.iter().copied()) {
@@ -23,7 +23,7 @@ pub fn push_wtf8(name: &[u16], out: &mut Vec<u8>) {
     }
 }
 
-/// Inversa de [`push_wtf8`].
+/// Inverse of [`push_wtf8`].
 pub fn wtf8_to_utf16(bytes: &[u8]) -> Vec<u16> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut rest = bytes;
@@ -36,7 +36,7 @@ pub fn wtf8_to_utf16(bytes: &[u8]) -> Vec<u16> {
             Err(e) => {
                 let (good, bad) = rest.split_at(e.valid_up_to());
                 out.extend(String::from_utf8_lossy(good).encode_utf16());
-                // Un sustituto suelto ocupa tres bytes: ED A0..BF 80..BF.
+                // An unpaired surrogate takes three bytes: ED A0..BF 80..BF.
                 if let [0xED, b @ 0xA0..=0xBF, c @ 0x80..=0xBF, tail @ ..] = bad {
                     out.push(0xD000 | (u16::from(b & 0x3F) << 6) | u16::from(c & 0x3F));
                     rest = tail;
@@ -49,7 +49,7 @@ pub fn wtf8_to_utf16(bytes: &[u8]) -> Vec<u16> {
     }
 }
 
-/// Minúsculas y sin acentos, para que «camion» encuentre «Camión».
+/// Lowercase and without accents, so that "camion" finds "Camión".
 pub fn fold_str(s: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len());
     push_folded(s, &mut out);
@@ -62,8 +62,8 @@ pub(crate) fn push_folded(s: &str, out: &mut Vec<u8>) {
         return;
     }
     let mut buf = [0u8; 4];
-    // Solo se quitan las marcas combinantes generales: otras, como el dakuten
-    // japonés, distinguen letras. NFC evita que el hangul quede descompuesto.
+    // Only the general combining marks are removed: others, such as the Japanese
+    // dakuten, distinguish letters. NFC keeps hangul from staying decomposed.
     for c in s
         .chars()
         .flat_map(char::to_lowercase)
@@ -75,8 +75,8 @@ pub(crate) fn push_folded(s: &str, out: &mut Vec<u8>) {
     }
 }
 
-/// Conjunto aproximado de caracteres de un nombre normalizado. Si a un nombre le
-/// falta algún bit de la consulta, no puede contenerla ni siquiera dispersa.
+/// Approximate set of characters of a normalized name. If a name lacks any bit of
+/// the query, it cannot contain it, not even scattered.
 pub fn char_mask(folded: &[u8]) -> u64 {
     folded
         .iter()
@@ -108,7 +108,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wtf8_ida_y_vuelta() {
+    fn wtf8_round_trip() {
         for name in [
             "normal.txt".encode_utf16().collect::<Vec<_>>(),
             "Camión 日本 😀".encode_utf16().collect(),
@@ -123,16 +123,16 @@ mod tests {
     }
 
     #[test]
-    fn normaliza_acentos_y_mayusculas() {
+    fn normalizes_accents_and_case() {
         assert_eq!(fold_str("CAMIÓN Año.TXT"), b"camion ano.txt");
-        // El mismo nombre en forma descompuesta, como lo guarda macOS.
+        // The same name in decomposed form, as macOS stores it.
         assert_eq!(fold_str("Camio\u{301}n"), b"camion");
         assert_eq!(fold_str("한글"), "한글".as_bytes());
         assert_eq!(fold_str("が"), "が".as_bytes());
     }
 
     #[test]
-    fn la_mascara_no_descarta_coincidencias() {
+    fn the_mask_does_not_discard_matches() {
         let name = fold_str("Informe_2024-Final (ñandú).docx");
         for i in 0..name.len() {
             for j in i..name.len() {

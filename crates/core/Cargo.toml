@@ -1,6 +1,6 @@
 [package]
 name = "buscador-core"
-description = "Índice y motor de búsqueda de archivos, sin dependencias de interfaz"
+description = "File index and search engine, with no UI dependencies"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,5 +23,5 @@ criterion = "0.8"
 fst = "0.4.7"
 
 [[bench]]
-name = "algoritmos"
+name = "algorithms"
 harness = false

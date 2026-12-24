@@ -1,4 +1,4 @@
-//! Registro de actividad. Nunca incluye nombres de archivo ni consultas.
+//! Activity log. It never includes file names or queries.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -14,7 +14,7 @@ pub struct Log {
 }
 
 impl Log {
-    /// Sin ruta, escribe en la consola.
+    /// Without a path, writes to the console.
     pub fn new(path: Option<PathBuf>) -> Self {
         Log {
             path,
@@ -35,19 +35,19 @@ impl Log {
             .is_some_and(|m| m.len() > MAX)
         {
             *slot = None;
-            let _ = std::fs::rename(path, path.with_extension("anterior.log"));
+            let _ = std::fs::rename(path, path.with_extension("old.log"));
         }
         if slot.is_none() {
             *slot = OpenOptions::new().create(true).append(true).open(path).ok();
         }
-        // Si no se puede escribir, el servicio debe seguir funcionando.
+        // If it cannot be written, the service must keep working.
         if let Some(f) = slot.as_mut() {
             let _ = f.write_all(line.as_bytes());
         }
     }
 }
 
-/// Fecha y hora UTC. Algoritmo de calendario civil de Howard Hinnant.
+/// UTC date and time. Civil calendar algorithm by Howard Hinnant.
 fn timestamp() -> String {
     let s = SystemTime::now()
         .duration_since(UNIX_EPOCH)

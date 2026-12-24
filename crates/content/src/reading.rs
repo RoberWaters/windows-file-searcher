@@ -1,10 +1,12 @@
-//! Lectura de documentos en un proceso aparte.
+//! Document reading in a separate process.
 //!
-//! Cada petición es la longitud de la ruta y la ruta; cada respuesta, un byte, la
-//! longitud del texto y el texto.
+//! Each request is what is wanted (3 numbers) and the path; each answer, a status
+//! byte and the text or the picture. Byte strings go after their length.
 
-use crate::extract::{LIMIT, extract};
+use crate::extract::{LIMIT, extract, glance};
 use buscador_win::document::Documents;
+use buscador_win::preview::MAX_SIDE;
+use buscador_win::shell::{Pixels, Shell};
 use std::io::{self, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -12,15 +14,20 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
-/// Un documento que tarda más se da por imposible.
+/// A document that takes longer is given up on.
 const PATIENCE: Duration = Duration::from_secs(30);
+
+/// For a preview, somebody is waiting.
+const SHORT_PATIENCE: Duration = Duration::from_secs(8);
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     Text(String),
-    /// No tiene texto o está dañado: no se vuelve a intentar hasta que cambie.
+    /// A picture and, in a document, how many pages there are.
+    Picture(Pixels, u32),
+    /// It has no text or is damaged: not retried until it changes.
     Nothing,
-    /// Otro programa lo tiene bloqueado, o ya no está: se intentará más adelante.
+    /// Another program has it locked, or it is gone: it will be retried later.
     Later,
 }
 
@@ -29,35 +36,101 @@ fn send(w: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
     w.write_all(bytes)
 }
 
-fn receive(r: &mut impl Read, limit: usize) -> io::Result<String> {
-    let mut n = [0; 4];
-    r.read_exact(&mut n)?;
-    let n = u32::from_le_bytes(n) as usize;
-    if n > limit {
+fn receive(r: &mut impl Read, limit: usize) -> io::Result<Vec<u8>> {
+    let [n] = numbers(r)?;
+    if n as usize > limit {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut b = vec![0; n];
+    let mut b = vec![0; n as usize];
     r.read_exact(&mut b)?;
+    Ok(b)
+}
+
+fn text(b: Vec<u8>) -> io::Result<String> {
     String::from_utf8(b).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
-/// Bucle del proceso lector. Termina cuando se cierra la entrada.
+fn numbers<const N: usize>(r: &mut impl Read) -> io::Result<[u32; N]> {
+    let mut out = [0; N];
+    for n in &mut out {
+        let mut b = [0; 4];
+        r.read_exact(&mut b)?;
+        *n = u32::from_le_bytes(b);
+    }
+    Ok(out)
+}
+
+fn send_numbers(w: &mut impl Write, all: &[u32]) -> io::Result<()> {
+    all.iter().try_for_each(|n| w.write_all(&n.to_le_bytes()))
+}
+
+/// First number of a request.
+const TEXT: u32 = 0;
+const PREVIEW: u32 = 1;
+/// Status byte of an answer.
+const IS_TEXT: u8 = 0;
+const IS_NOTHING: u8 = 1;
+const IS_LATER: u8 = 2;
+const IS_PICTURE: u8 = 3;
+
+/// Loop of the reading process. It ends when its input is closed.
 pub fn serve() -> io::Result<()> {
     let d = Documents::new()?;
+    let shell = Shell::new()?;
     let (mut input, mut output) = (io::stdin().lock(), io::stdout().lock());
-    while let Ok(path) = receive(&mut input, 1 << 17) {
-        let (status, text) = match extract(&d, Path::new(&path)) {
-            Ok(t) => (0, t),
-            Err(e) => (u8::from(passing(&e)) + 1, String::new()),
+    while let Ok([kind, width, page]) = numbers(&mut input) {
+        let path = text(receive(&mut input, 1 << 17)?)?;
+        let path = Path::new(&path);
+        let answer = match kind {
+            PREVIEW => glance(&d, &shell, path, width, page),
+            _ => extract(&d, path).map(Outcome::Text),
         };
-        output.write_all(&[status])?;
-        send(&mut output, text.as_bytes())?;
+        match answer {
+            Ok(Outcome::Text(t)) => {
+                output.write_all(&[IS_TEXT])?;
+                send(&mut output, t.as_bytes())?;
+            }
+            Ok(Outcome::Picture(p, pages)) => {
+                output.write_all(&[IS_PICTURE])?;
+                send_numbers(&mut output, &[p.width, p.height, pages])?;
+                output.write_all(&p.data)?;
+            }
+            Err(e) if passing(&e) => output.write_all(&[IS_LATER])?,
+            _ => output.write_all(&[IS_NOTHING])?,
+        }
         output.flush()?;
     }
     Ok(())
 }
 
-/// Errores que pueden desaparecer sin que cambie el archivo.
+fn answer(r: &mut impl Read) -> io::Result<Outcome> {
+    let mut status = [0];
+    r.read_exact(&mut status)?;
+    Ok(match status[0] {
+        IS_TEXT => match text(receive(r, LIMIT)?)? {
+            t if t.trim().is_empty() => Outcome::Nothing,
+            t => Outcome::Text(t),
+        },
+        IS_LATER => Outcome::Later,
+        IS_PICTURE => {
+            let [width, height, pages] = numbers(r)?;
+            if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let mut data = vec![0; width as usize * height as usize * 4];
+            r.read_exact(&mut data)?;
+            let p = Pixels {
+                width,
+                height,
+                data,
+            };
+            Outcome::Picture(p, pages)
+        }
+        _ => Outcome::Nothing,
+    })
+}
+
+/// Errors that may go away without the file changing.
 fn passing(e: &io::Error) -> bool {
     const SHARING_VIOLATION: i32 = 32;
     const LOCK_VIOLATION: i32 = 33;
@@ -81,14 +154,14 @@ impl Drop for Process {
     }
 }
 
-/// Lee documentos con un proceso que se abre al necesitarlo y se repone si falla.
+/// Reads documents with a process that is started when needed and replaced if it fails.
 pub struct Pool {
     program: PathBuf,
     process: Option<Process>,
 }
 
 impl Pool {
-    /// `program` debe llamar a [`serve`] cuando recibe el argumento `leer`.
+    /// `program` must call [`serve`] when it receives the `read` argument.
     pub fn new(program: PathBuf) -> Self {
         Pool {
             program,
@@ -99,7 +172,7 @@ impl Pool {
     fn start(&self) -> io::Result<Process> {
         const NO_WINDOW: u32 = 0x0800_0000;
         let mut child = Command::new(&self.program)
-            .arg("leer")
+            .arg("read")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -109,20 +182,8 @@ impl Pool {
         let mut output = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
         let (tx, answers) = channel();
         std::thread::spawn(move || {
-            loop {
-                let mut status = [0];
-                if output.read_exact(&mut status).is_err() {
-                    return;
-                }
-                let Ok(text) = receive(&mut output, LIMIT) else {
-                    return;
-                };
-                let answer = match status[0] {
-                    0 if !text.trim().is_empty() => Outcome::Text(text),
-                    2 => Outcome::Later,
-                    _ => Outcome::Nothing,
-                };
-                if tx.send(answer).is_err() {
+            while let Ok(a) = answer(&mut output) {
+                if tx.send(a).is_err() {
                     return;
                 }
             }
@@ -134,9 +195,19 @@ impl Pool {
         })
     }
 
-    /// Un documento que bloquea o cierra el proceso cuenta como si no tuviera
-    /// texto. El error solo indica que el proceso no se puede abrir.
+    /// A document that hangs or crashes the process counts as having no text.
+    /// An error only means that the process cannot be started.
     pub fn read(&mut self, path: &Path) -> io::Result<Outcome> {
+        self.request(path, [TEXT, 0, 0], PATIENCE)
+    }
+
+    /// Something to show of a file, `width` pixels wide: one of its pages, a
+    /// thumbnail or the beginning of its text.
+    pub fn preview(&mut self, path: &Path, width: u32, page: u32) -> io::Result<Outcome> {
+        self.request(path, [PREVIEW, width, page], SHORT_PATIENCE)
+    }
+
+    fn request(&mut self, path: &Path, what: [u32; 3], limit: Duration) -> io::Result<Outcome> {
         let Some(name) = path.to_str() else {
             return Ok(Outcome::Nothing);
         };
@@ -146,9 +217,11 @@ impl Pool {
         let Some(p) = &mut self.process else {
             return Ok(Outcome::Later);
         };
-        let sent = send(&mut p.input, name.as_bytes()).and_then(|()| p.input.flush());
+        let sent = send_numbers(&mut p.input, &what)
+            .and_then(|()| send(&mut p.input, name.as_bytes()))
+            .and_then(|()| p.input.flush());
         let answer = match sent {
-            Ok(()) => p.answers.recv_timeout(PATIENCE),
+            Ok(()) => p.answers.recv_timeout(limit),
             Err(_) => Err(RecvTimeoutError::Disconnected),
         };
         Ok(answer.unwrap_or_else(|_| {
@@ -157,7 +230,7 @@ impl Pool {
         }))
     }
 
-    /// Cierra el proceso, que conserva la memoria de lo leído.
+    /// Closes the process, which holds on to the memory of what it has read.
     pub fn rest(&mut self) {
         self.process = None;
     }

@@ -1,8 +1,8 @@
-//! Índice sintético y reproducible para pruebas y mediciones.
+//! Synthetic, reproducible index for tests and measurements.
 
 use crate::index::{Index, Meta, NONE, Segment, flags};
 
-/// Generador xorshift: basta para datos de prueba y evita una dependencia.
+/// Xorshift generator: enough for test data and avoids a dependency.
 pub struct Rng(u64);
 
 impl Rng {
@@ -112,8 +112,8 @@ const EXTS: &[&str] = &[
     ".lnk",
 ];
 
-/// Crea `n` entradas: una de cada seis es carpeta, y una parte de los nombres
-/// son largos y con hashes, como los de WinSxS o las cachés de paquetes.
+/// Creates `n` entries: one in six is a folder, and some of the names are long
+/// and contain hashes, like those of WinSxS or package caches.
 pub fn generate(n: usize, seed: u64) -> Index {
     let mut r = Rng::new(seed);
     let mut segments = vec![Segment::default()];
@@ -154,7 +154,7 @@ pub fn generate(n: usize, seed: u64) -> Index {
         if !is_dir {
             name.push_str(EXTS[r.below(EXTS.len())]);
         }
-        // Se favorecen las carpetas recientes para obtener árboles profundos.
+        // Recent folders are favored to get deep trees.
         let parent = dirs[dirs.len() - 1 - r.below(dirs.len().min(5_000))];
         seg.push(
             name.as_bytes(),
@@ -177,8 +177,8 @@ pub fn generate(n: usize, seed: u64) -> Index {
     Index::from_segments("C:\\", segments).unwrap_or_default()
 }
 
-/// Repite un índice real hasta alcanzar `n` entradas, para medir a gran escala
-/// con longitudes y letras auténticas. Cada copia conserva su propio árbol.
+/// Repeats a real index until reaching `n` entries, to measure at large scale
+/// with authentic lengths and letters. Each copy keeps its own tree.
 pub fn enlarge(ix: &Index, n: usize) -> Index {
     let mut segments = Vec::new();
     let mut raw = Vec::new();

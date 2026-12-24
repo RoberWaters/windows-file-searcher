@@ -1,18 +1,18 @@
-//! Mensajes entre el servicio y sus clientes.
+//! Messages between the service and its clients.
 //!
-//! Cada mensaje va precedido de su longitud (u32, little-endian). Ambos lados
-//! tratan lo recibido como no fiable: longitudes acotadas y sin pánicos.
+//! Each message is preceded by its length (u32, little-endian). Both sides treat
+//! what they receive as untrusted: bounded lengths and no panics.
 
-/// Longitud máxima de una petición. Protege al servicio.
+/// Maximum length of a request. Protects the service.
 pub const MAX_REQUEST: usize = 4 * 1024;
-/// Longitud máxima de una respuesta.
+/// Maximum length of a response.
 pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
-/// Resultados que puede pedir un cliente.
+/// Results a client can ask for.
 pub const MAX_HITS: u16 = 500;
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum Request {
-    /// `id` se repite en la respuesta. Una búsqueda nueva cancela la anterior.
+    /// `id` is repeated in the response. A new search cancels the previous one.
     Search {
         id: u32,
         limit: u16,
@@ -29,7 +29,7 @@ pub struct Item {
     pub flags: u8,
     pub size: u64,
     pub mtime: u32,
-    /// Ruta en WTF-8; ver [`crate::text`].
+    /// Path in WTF-8; see [`crate::text`].
     pub path: Vec<u8>,
 }
 
@@ -37,9 +37,9 @@ pub struct Item {
 pub struct VolumeStatus {
     pub root: String,
     pub entries: u32,
-    /// Aún no hay índice completo de esta unidad.
+    /// There is no complete index of this drive yet.
     pub indexing: bool,
-    /// Los cambios se reciben en vivo.
+    /// Changes are received live.
     pub live: bool,
 }
 
@@ -104,7 +104,7 @@ fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
     out.extend_from_slice(b);
 }
 
-/// Añade la longitud delante del mensaje.
+/// Prepends the length to the message.
 fn frame(write: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
     let mut out = vec![0; 4];
     write(&mut out);
@@ -129,7 +129,7 @@ impl Request {
         })
     }
 
-    /// Interpreta el cuerpo de un mensaje, sin la longitud inicial.
+    /// Interprets the body of a message, without the leading length.
     pub fn decode(body: &[u8]) -> Result<Self, Malformed> {
         let mut r = Reader(body);
         let m = match r.u8()? {
@@ -185,7 +185,7 @@ impl Response {
         let m = match r.u8()? {
             1 => {
                 let (id, total, micros, n) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?);
-                // Sin reservar según `n`, que podría ser falso.
+                // Without reserving based on `n`, which could be false.
                 let mut items = Vec::new();
                 for _ in 0..n {
                     items.push(Item {
@@ -231,7 +231,7 @@ mod tests {
     use crate::synthetic::Rng;
 
     #[test]
-    fn ida_y_vuelta_y_mensajes_danados() {
+    fn round_trip_and_damaged_messages() {
         let requests = [
             Request::Search {
                 id: 7,
@@ -294,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn limita_los_resultados_pedidos() {
+    fn limits_the_requested_results() {
         let m = Request::Search {
             id: 1,
             limit: u16::MAX,

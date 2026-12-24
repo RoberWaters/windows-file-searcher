@@ -1,4 +1,4 @@
-//! Lectura de registros sueltos de la MFT a través del sistema.
+//! Reading of individual MFT records through the system.
 
 use crate::{code, os_error, raw};
 use buscador_core::ntfs::{ReadAt, RecordSource, Volume};
@@ -7,8 +7,8 @@ use windows::Win32::Foundation::{ERROR_HANDLE_EOF, ERROR_INVALID_PARAMETER};
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::FSCTL_GET_NTFS_FILE_RECORD;
 
-/// Volumen NTFS que entrega el contenido actual de cada registro, aunque
-/// Windows aún no lo haya escrito en el disco.
+/// NTFS volume that delivers the current contents of each record, even if Windows
+/// has not yet written it to disk.
 pub struct LiveVolume(pub Volume);
 
 impl ReadAt for LiveVolume {
@@ -19,13 +19,13 @@ impl ReadAt for LiveVolume {
 
 impl RecordSource for LiveVolume {
     fn record(&self, number: u64) -> io::Result<Option<Vec<u8>>> {
-        // Respuesta: referencia (8 bytes), longitud (4) y el registro.
+        // Response: reference (8 bytes), length (4) and the record.
         const HEAD: usize = 12;
         let mut out = vec![0u8; HEAD + 4096 + 64];
         let mut n = 0;
-        // SAFETY: la entrada es un entero de 64 bits, como pide la estructura
-        // NTFS_FILE_RECORD_INPUT_BUFFER; las longitudes son las reales y ambos
-        // búferes viven durante la llamada, que es síncrona.
+        // SAFETY: the input is a 64-bit integer, as the structure
+        // NTFS_FILE_RECORD_INPUT_BUFFER requires; the lengths are the real ones and
+        // both buffers live during the call, which is synchronous.
         let r = unsafe {
             DeviceIoControl(
                 raw(self.0.file()),
@@ -40,7 +40,7 @@ impl RecordSource for LiveVolume {
         };
         match r {
             Ok(()) => {}
-            // El número queda fuera de la MFT.
+            // The number is outside the MFT.
             Err(e) if [ERROR_INVALID_PARAMETER.0, ERROR_HANDLE_EOF.0].contains(&code(&e)) => {
                 return Ok(None);
             }
@@ -54,7 +54,7 @@ impl RecordSource for LiveVolume {
         ) else {
             return Ok(None);
         };
-        // Si el registro está libre, Windows devuelve el anterior en uso.
+        // If the record is free, Windows returns the previous one in use.
         if found & 0xFFFF_FFFF_FFFF != number || HEAD + len > n as usize {
             return Ok(None);
         }

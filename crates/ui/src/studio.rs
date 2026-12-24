@@ -1,8 +1,10 @@
-//! Capturas sin mostrar nada en pantalla, y mediciones de la ventana real.
+//! Captures without showing anything on screen, and measurements of the real window.
 
-use crate::app::{App, Content, DOWN, Service, WIDTH};
+use crate::app::{App, Content, DOWN, ENTER, Glance, Service, WIDTH};
+use crate::config::Config;
 use crate::files::{Entry, Kind};
 use crate::lang::Lang;
+use crate::panel::Panel;
 use crate::view::{Look, View};
 use crate::window::{Ui, create};
 use buscador_core::Query;
@@ -10,7 +12,7 @@ use buscador_core::index::flags::DIR;
 use buscador_core::protocol::Item;
 use buscador_win::desktop::Key;
 use buscador_win::process;
-use buscador_win::shell::Known;
+use buscador_win::shell::{Known, Pixels};
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -22,21 +24,24 @@ use windows_core::Result;
 const SCALE: f32 = 2.0;
 const EDGE: f32 = 24.0;
 
-/// Dibuja escenas de ejemplo en archivos BMP.
+/// Draws sample scenes into BMP files.
 pub fn pictures(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let device = GpuDevice::new_or_warp()?;
     let size = |v: f32| ((v + 2.0 * EDGE) * SCALE) as u32;
     let target = device.create_render_target(size(WIDTH), size(App::MAX_HEIGHT))?;
     let mut view = View::new();
-    for (name, app) in scenes() {
+    for (name, app, settings) in scenes() {
+        // Every scene counts its previews from zero.
+        view.device_lost();
         for dark in [true, false] {
             let look = Look {
                 dark,
                 blurred: false,
                 caret: true,
+                gear: false,
             };
-            let panel = target_panel(&device, &mut view, &app, &look)?;
+            let panel = target_panel(&device, &mut view, &app, settings.as_ref(), &look)?;
             target.draw(|s| {
                 let (a, b) = if dark {
                     (0x2B3A67, 0x7B4B94)
@@ -58,7 +63,7 @@ pub fn pictures(dir: &Path) -> Result<()> {
                 s.draw_bitmap(&b, &Rect::from_xywh(at, at, w as f32, h as f32), 1.0);
                 Ok(())
             })?;
-            let file = format!("{name}-{}.bmp", if dark { "oscuro" } else { "claro" });
+            let file = format!("{name}-{}.bmp", if dark { "dark" } else { "light" });
             let pixels = target.read_pixels()?;
             std::fs::write(
                 dir.join(file),
@@ -69,12 +74,18 @@ pub fn pictures(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn target_panel(device: &GpuDevice, view: &mut View, app: &App, look: &Look) -> Result<Vec<u8>> {
+fn target_panel(
+    device: &GpuDevice,
+    view: &mut View,
+    app: &App,
+    settings: Option<&Panel>,
+    look: &Look,
+) -> Result<Vec<u8>> {
     let (w, h) = ((WIDTH * SCALE) as u32, (App::MAX_HEIGHT * SCALE) as u32);
     let t = device.create_render_target(w, h)?;
     t.draw(|s| {
         s.set_transform(&Matrix3x2::scale(SCALE, SCALE));
-        view.draw(s, app, look)
+        view.draw(s, app, settings, look)
     })?;
     t.read_pixels()
 }
@@ -90,7 +101,7 @@ fn bmp(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
     b
 }
 
-fn scenes() -> Vec<(&'static str, App)> {
+fn scenes() -> Vec<(&'static str, App, Option<Panel>)> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as u32);
@@ -157,7 +168,10 @@ fn scenes() -> Vec<(&'static str, App)> {
         }],
     );
     let mut inside = search("facturas", &found[1..2], 1);
-    let actions = inside.click(1);
+    let actions = inside.key(Key {
+        code: ENTER,
+        ..Key::default()
+    });
     if let [crate::app::Action::List { id, .. }] = &actions[..] {
         let list = found.iter().map(Entry::from_item).collect();
         inside.set_listing(*id, Some(list));
@@ -198,28 +212,66 @@ fn scenes() -> Vec<(&'static str, App)> {
         content.set_inside(*id, 2, list);
         content.set_results(*id, 1, &found[2..3]);
     }
-    vec![
-        ("inicio", start),
-        ("contenido", content),
-        ("programas", programs),
-        ("filtro", search("factura tamaño:>1x", &[], 0)),
-        ("resultados", search("factura", &found, 1_284)),
-        ("carpeta", inside),
-        ("calculadora", search("(1250+380)*1,16", &[], 0)),
-        ("sin-servicio", offline),
-        ("vacio", search("zzzzqqq", &[], 0)),
+    let preview = |row, glance| {
+        let mut a = search("factura", &found, 1_284);
+        if let [crate::app::Action::Preview { id, .. }] = &a.click(row)[..] {
+            a.set_preview(*id, glance);
+        }
+        a
+    };
+    let text = "// Totals of an invoice.\npub fn total(lines: &[Line]) -> Money {\n    \
+                lines.iter().map(|l| l.price * l.amount).sum()\n}\n\n"
+        .repeat(12);
+    let page = Pixels {
+        width: 400,
+        height: 560,
+        data: [245, 245, 245, 255].repeat(400 * 560),
+    };
+    let config = Config {
+        content: true,
+        folders: vec![r"D:\Universidad".into()],
+        language: Some(Lang::Es),
+        ..Config::default()
+    };
+    let mut lower = Panel::new(config.clone(), true);
+    lower.scroll_by(f32::MAX);
+    let mut all: Vec<_> = vec![
+        ("home", start),
+        ("preview-text", preview(7, Glance::Text(text))),
+        ("preview-pdf", preview(1, Glance::Picture(page, 12))),
+        ("preview-none", preview(2, Glance::Nothing)),
+        ("content", content),
+        ("programs", programs),
+        ("filter", search("factura tamaño:>1x", &[], 0)),
+        ("results", search("factura", &found, 1_284)),
+        ("folder", inside),
+        ("calculator", search("(1250+380)*1,16", &[], 0)),
+        ("no-service", offline),
+        ("empty", search("zzzzqqq", &[], 0)),
     ]
+    .into_iter()
+    .map(|(n, a)| (n, a, None))
+    .collect();
+    let english = Config {
+        language: Some(Lang::En),
+        ..Config::default()
+    };
+    let panel = |c| Some(Panel::new(c, true));
+    all.push(("settings", App::new(Lang::Es), panel(config)));
+    all.push(("settings-end", App::new(Lang::Es), Some(lower)));
+    all.push(("settings-en", App::new(Lang::En), panel(english)));
+    all
 }
 
-/// Escribe en la ventana real, oculta, y mide hasta que cada resultado queda
-/// dibujado. Después mide cuánto tarda en aparecer.
+/// Types into the real window, while hidden, and measures until each result is
+/// drawn. Then it measures how long the window takes to appear.
 pub fn measure(file: &Path) -> Result<()> {
     let ui: Rc<RefCell<Option<Ui>>> = Rc::default();
     let window = create(&ui)?;
     let started = Instant::now();
     let mut u = Ui::new(&window)?;
     let mut out = String::new();
-    let _ = writeln!(out, "primera ventana lista en {:.1?}", started.elapsed());
+    let _ = writeln!(out, "first window ready in {:.1?}", started.elapsed());
 
     let (mut echo, mut full, mut slow) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..6 {
@@ -235,32 +287,32 @@ pub fn measure(file: &Path) -> Result<()> {
                 let t = Instant::now();
                 u.char(c);
                 echo.push(t.elapsed());
-                // `news` dibuja al recibir la respuesta a esta letra.
+                // `news` draws on receiving the answer to this letter.
                 while u.app.waiting() && t.elapsed() < Duration::from_secs(2) {
                     u.news();
                     std::thread::yield_now();
                 }
                 full.push(t.elapsed());
                 slow.push((t.elapsed(), u.micros, u.app.field.text().to_owned()));
-                // Ritmo de alguien que escribe muy rápido.
+                // The pace of someone who types very fast.
                 std::thread::sleep(Duration::from_millis(50).saturating_sub(t.elapsed()));
             }
             u.hide();
         }
     }
-    line(&mut out, "tecla hasta ver la letra", &mut echo);
-    line(&mut out, "tecla hasta ver los resultados", &mut full);
+    line(&mut out, "key press to seeing the letter", &mut echo);
+    line(&mut out, "key press to seeing the results", &mut full);
 
     slow.sort_by_key(|s| std::cmp::Reverse(s.0));
     for (all, search, text) in slow.iter().take(8) {
         let _ = writeln!(
             out,
-            "    {all:.1?}, buscar {:.1} ms: «{text}»",
+            "    {all:.1?}, search {:.1} ms: \"{text}\"",
             *search as f64 / 1e3
         );
     }
 
-    // Parte de lo anterior que se va en buscar programas y ajustes.
+    // How much of the above goes into searching programs and settings.
     let mut programs = Vec::new();
     for _ in 0..50 {
         for text in ["f", "co", "chrome", "informe 2024"] {
@@ -271,7 +323,7 @@ pub fn measure(file: &Path) -> Result<()> {
             std::thread::sleep(Duration::from_millis(2));
         }
     }
-    line(&mut out, "de ello, buscar programas", &mut programs);
+    line(&mut out, "of which, searching programs", &mut programs);
 
     let mut shown = Vec::new();
     for _ in 0..10 {
@@ -286,7 +338,7 @@ pub fn measure(file: &Path) -> Result<()> {
         u.hide();
         std::thread::sleep(Duration::from_millis(60));
     }
-    line(&mut out, "mostrar la ventana", &mut shown);
+    line(&mut out, "showing the window", &mut shown);
 
     let before = process::cpu_time();
     let until = Instant::now() + Duration::from_secs(10);
@@ -295,11 +347,11 @@ pub fn measure(file: &Path) -> Result<()> {
         std::thread::sleep(Duration::from_millis(100));
     }
     let used = (process::cpu_time() - before).as_secs_f64() * 10.0;
-    let _ = writeln!(out, "CPU oculta: {used:.2} % de un núcleo");
+    let _ = writeln!(out, "CPU while hidden: {used:.2} % of one core");
     if let Some((set, private)) = process::memory() {
         let _ = writeln!(
             out,
-            "memoria: {} MB en uso, {} MB propios",
+            "memory: {} MB in use, {} MB private",
             set >> 20,
             private >> 20
         );
@@ -313,7 +365,7 @@ fn line(out: &mut String, what: &str, v: &mut [Duration]) {
     let at = |p: usize| v[(v.len() * p / 100).min(v.len() - 1)].as_secs_f64() * 1e3;
     let _ = writeln!(
         out,
-        "{what}: p50 {:.2}  p99 {:.2}  máx {:.2} ms ({} muestras)",
+        "{what}: p50 {:.2}  p99 {:.2}  max {:.2} ms ({} samples)",
         at(50),
         at(99),
         at(100),

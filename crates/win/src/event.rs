@@ -1,4 +1,4 @@
-//! Eventos y operaciones asíncronas que se pueden interrumpir.
+//! Events and asynchronous operations that can be interrupted.
 
 use crate::{code, os_error, own, raw};
 use std::io;
@@ -11,25 +11,25 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::PCWSTR;
 
-/// Evento manual: una vez activado, permanece así.
+/// Manual-reset event: once set, it stays set.
 pub struct Event(OwnedHandle);
 
 impl Event {
     pub fn new() -> io::Result<Self> {
-        // SAFETY: sin nombre ni atributos; el identificador devuelto es nuestro.
+        // SAFETY: no name or attributes; the returned handle is ours.
         unsafe { CreateEventW(None, true, false, PCWSTR::null()).map(|h| Event(own(h))) }
             .map_err(os_error)
     }
 
     pub fn set(&self) {
-        // SAFETY: el identificador es válido mientras viva `self`. Solo podría
-        // fallar si no lo fuera.
+        // SAFETY: the handle is valid while `self` lives. It could only fail if it
+        // were not.
         let _ = unsafe { SetEvent(raw(&self.0)) };
     }
 
-    /// Espera hasta `time` y devuelve si el evento está activado.
+    /// Waits up to `time` and returns whether the event is set.
     pub fn wait(&self, time: Duration) -> bool {
-        // SAFETY: identificador válido.
+        // SAFETY: valid handle.
         unsafe { WaitForSingleObject(raw(&self.0), millis(time)) == WAIT_OBJECT_0 }
     }
 
@@ -42,12 +42,12 @@ fn millis(t: Duration) -> u32 {
     u32::try_from(t.as_millis()).unwrap_or(INFINITE - 1)
 }
 
-/// Inicia una operación asíncrona y espera a que termine, a `stop` o a que
-/// venza `limit`. Devuelve los bytes transferidos, o los errores `Interrupted`
-/// y `TimedOut`.
+/// Starts an asynchronous operation and waits for it to finish, for `stop` or for
+/// `limit` to expire. Returns the bytes transferred, or the errors `Interrupted`
+/// and `TimedOut`.
 ///
-/// Nunca regresa con la operación pendiente, así que `start` puede usar búferes
-/// prestados durante la llamada.
+/// It never returns with the operation pending, so `start` may use buffers
+/// borrowed for the duration of the call.
 pub(crate) fn run(
     file: &impl AsRawHandle,
     stop: &Event,
@@ -66,10 +66,10 @@ pub(crate) fn run(
     {
         return Err(os_error(e));
     }
-    // Que `start` acierte no significa que haya terminado: ReadDirectoryChangesW
-    // devuelve éxito con la operación pendiente. El evento sí es fiable.
+    // `start` succeeding does not mean it has finished: ReadDirectoryChangesW
+    // returns success with the operation pending. The event is reliable.
     let events = [raw(&done.0), raw(&stop.0)];
-    // SAFETY: ambos eventos viven hasta el final de la función.
+    // SAFETY: both events live until the end of the function.
     let w = unsafe { WaitForMultipleObjects(&events, false, limit.map_or(INFINITE, millis)) };
     if w != WAIT_OBJECT_0 {
         broken = Some(if stop.is_set() {
@@ -77,16 +77,16 @@ pub(crate) fn run(
         } else {
             io::ErrorKind::TimedOut
         });
-        // SAFETY: `ov` corresponde a una operación de este archivo. Si ya terminó,
-        // la llamada falla sin consecuencias.
+        // SAFETY: `ov` belongs to an operation on this file. If it has already
+        // finished, the call fails without consequences.
         let _ = unsafe { CancelIoEx(raw(file), Some(ptr)) };
     }
     let mut n = 0;
-    // SAFETY: `ov` sigue en su sitio. Con `bWait` no regresa hasta que el
-    // sistema deja de usarlo, también si se canceló.
+    // SAFETY: `ov` is still in place. With `bWait` it does not return until the
+    // system stops using it, also if it was cancelled.
     let result = unsafe { GetOverlappedResult(raw(file), ptr, &mut n, true) };
     match (result, broken) {
-        // Pudo completarse justo antes de la cancelación: no se pierden datos.
+        // It may have completed just before the cancellation: no data is lost.
         (Ok(()), _) => Ok(n as usize),
         (Err(_), Some(kind)) => Err(kind.into()),
         (Err(e), None) => Err(os_error(e)),

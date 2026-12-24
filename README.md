@@ -1,336 +1,258 @@
 # Buscador
 
-Buscador de archivos para Windows escrito en Rust. Lee directamente la tabla de
-archivos de NTFS y busca en memoria. Sin telemetría ni conexiones de red.
+A fast file search for Windows, written in Rust, with the look of macOS Spotlight.
+Press **Alt+Space**, type, and open what you were looking for.
 
-## Estado
+- **Fast.** It reads the NTFS file table directly and searches in memory: 1.4 million
+  files in a few milliseconds per key.
+- **Always up to date.** It follows the change journal of Windows, so a new file shows up
+  in a fraction of a second.
+- **Finds more than files.** Applications, Windows settings, sums, and, if you want, the
+  text inside your documents.
+- **Preview.** One click shows a file; two clicks open it.
+- **Private.** No telemetry and no network connections of any kind.
 
-Fases 1 a 5: índice, motor de búsqueda, línea de comandos, servicio con
-actualización en vivo, ventana de búsqueda, aplicaciones, Configuración, filtros y
-búsqueda dentro de los documentos.
+It does not replace or disable Windows Search: both can live together.
 
-## Compilar
+## Install
 
-Requiere Rust estable y las herramientas de C++ de Visual Studio con el SDK de
-Windows.
+It works on Windows 11 and Windows 10 22H2, x64 and ARM64.
+[Build the installer](#build), then run `buscador-setup-x64.exe`. It asks for
+administrator permission once.
+
+It adds, and the uninstaller removes:
+
+- the programs, in `C:\Program Files\Buscador`;
+- a Windows service, `Buscador`, that keeps the index;
+- a shortcut in the Start menu, and another one that opens the program when you sign in;
+- one registry key, for the list of installed apps.
+
+Your settings stay in `%LOCALAPPDATA%\Buscador`; when uninstalling you choose whether to
+keep them. Running a newer installer updates the program and keeps the index and the
+settings. If the new version does not start, the previous one is put back.
+
+With `--quiet`, the installer asks nothing. The uninstaller also takes `--forget`, which
+deletes the settings.
+
+The installer is not signed, so Windows shows a warning the first time (*More info* → *Run
+anyway*). Smart App Control, where it is on, may block it.
+
+## Use
+
+| Key | Action |
+|---|---|
+| Alt+Space | Shows or hides the window; it can be changed |
+| ↑ ↓ | Move through the results |
+| Enter, double click | Opens the file, or goes into the folder |
+| Click, Ctrl+Y | Shows the preview |
+| Ctrl+Enter | Shows the file in Explorer |
+| Tab | Completes the name; on a folder, goes into it |
+| Backspace without text, Alt+← | Goes back |
+| Alt+↑ | Goes up to the parent folder |
+| Page Up, Page Down | Scroll the preview, or the list |
+| Ctrl+C | Copies the path, or the selected text |
+| Ctrl+, | Opens the settings |
+| Esc | Closes the preview, clears the text and then hides the window |
+
+A sum such as `(1250+380)*1.16` shows its result, and Enter copies it. Without text, the
+window shows your pinned folders and drives, and you can browse them.
+
+The interface is in English or Spanish, like Windows.
+
+### Preview
+
+It shows PDF pages, pictures, the first frame of a video, and the text of Office documents
+and code. Files with nothing to show, and those that are only in the cloud, show their
+icon: nothing is downloaded. A separate process with limited memory opens the files, so
+that a damaged one cannot close the window.
+
+### Settings
+
+The gear at the right of the search bar opens them: shortcut, Win+S, opening at sign-in,
+language, appearance, one or two clicks to open a file, preview, history, and searching
+inside documents. Changes apply at once. They are kept in
+`%LOCALAPPDATA%\Buscador\settings.txt`, which can also be edited by hand:
+
+```
+shortcut = ctrl+shift+f
+theme = dark
+language = en
+win_s = yes
+open_with = 1 click
+preview = no
+history = no
+content = yes
+content_folders = C:\Work; D:\Docs
+```
+
+`win_s` uses Win+S instead of Windows Search while the program is open. It changes nothing
+in the system.
+
+### Filters
+
+They can be combined with each other and with words. Quotes allow spaces. The names in
+Spanish work too.
+
+| Filter | Examples |
+|---|---|
+| `ext:` | `ext:pdf`, `ext:docx,xlsx`, `*.pdf` |
+| `type:` | `document`, `image`, `audio`, `video`, `code`, `archive`, `folder`, `app` |
+| `in:`, `folder:` | `in:downloads`, `in:"C:\My things"` |
+| `size:` | `>10mb`, `<1gb`, `1mb..5mb`, `big`, `empty` |
+| `date:` | `today`, `yesterday`, `week`, `month`, `2024`, `2024-05`, `>=2024-05-10`, `2022..2023` |
+| `regex:` | `regex:^img_\d+`, on the name, ignoring case |
+| `content:` | `content:contract`, `content:"rental contract"`, only inside documents |
+
+With filters alone, the most recent comes first.
+
+### Order
+
+What counts first is how the name matches: exactly, its beginning, its initials, a word, a
+part of it, or something similar. Applications go up; files in system, program or hidden
+folders go down. What you open goes up according to how often and how recently; each time
+loses half its weight in a month. This history is only in
+`%LOCALAPPDATA%\Buscador\usage.txt`, and can be cleared or turned off in the settings.
+
+### Inside documents
+
+It is off by default. Once turned on, from three letters on, the window also shows the
+files that contain what you type, with that piece of text.
+
+- **Folders:** your personal ones, except hidden files and what programs generate
+  (`AppData`, `node_modules`, `target`…), and any you add.
+- **Formats:** PDF, `.doc`, `.xls`, `.ppt` and `.rtf` with the readers that come with
+  Windows; current Office files and OpenDocument with its own; text and code directly.
+- **Not read:** files that are only in the cloud, and text files over 8 MB. Scanned PDFs
+  have no text. In a spreadsheet it finds the words, not the numbers.
+- **Privacy:** the index, in `%LOCALAPPDATA%\Buscador\content`, keeps an unencrypted copy
+  of the text. The permissions of your personal folder protect it, so an administrator of
+  the computer can read it. Turning the option off deletes it.
+
+## How it works
+
+`buscador-service` runs as a Windows service. It reads the NTFS file table (MFT), follows
+its change journal (USN Journal), and answers through a named pipe. exFAT and FAT32 drives
+are walked and then watched with `ReadDirectoryChangesW`. If the journal overflows or is
+created again, the drive is indexed again while the previous index keeps answering.
+
+`buscador-window` is the search window. It is drawn with Direct2D, without a web view.
+`buscador-reader` reads the documents, with your permissions and the lowest priority.
+
+**Security**
+
+- Each authorised user has their own pipe, which only they and the system can open, and
+  never from the network. The client checks that the service created it.
+- You only see files whose folders you could list yourself, all the way from the root. The
+  number of results respects this too. If the permissions of a folder cannot be read, its
+  content is not shown.
+- exFAT and FAT32 keep no permissions: every authorised user sees their content.
+- The log of the service has no file names or searches.
+- The service keeps only two privileges: `SeBackupPrivilege` and
+  `SeChangeNotifyPrivilege`.
+
+Whoever installs the program is authorised. To add or remove others, from an administrator
+console in the installation folder, with the SID that `whoami /user` shows them:
+
+```powershell
+.\buscador-service authorize --user SID
+.\buscador-service revoke --user SID
+```
+
+## Build
+
+It needs stable Rust (1.89 or later) and the C++ tools of Visual Studio with the Windows
+SDK.
 
 ```powershell
 cargo build --release
-cargo test
-cargo bench
+cargo test --workspace
+.\package.ps1
+.\package.ps1 -Target arm64
 ```
 
-## Usar
-
-Leer un volumen NTFS en bruto exige una consola de administrador. Cualquier otra
-carpeta o unidad se indexa sin permisos especiales con `--carpeta`.
+`package.ps1` leaves the installer in `data\dist`, with everything inside. To try the
+program without installing it, start the service from an administrator console and then
+the window:
 
 ```powershell
-buscador indexar --unidad C
-buscador indexar --carpeta D:\
-buscador buscar informe 2024
-buscador consola
-buscador medir --unidad C --verificar --informe datos\informe.txt
+.\target\release\buscador-service console
+.\target\release\buscador-window
 ```
 
-El índice contiene los nombres de todos los archivos del volumen, también los de
-otros usuarios. Por defecto se guarda en `datos\`, que git ignora.
-
-## Ventana de búsqueda
-
-`buscador-ventana` queda junto al reloj y aparece con **Alt+Espacio**. Necesita el
-servicio en marcha para buscar; navegar por carpetas funciona sin él.
-
-| Tecla | Acción |
-|---|---|
-| Entrar | Abre el archivo, o entra en la carpeta |
-| Ctrl+Entrar | Muestra el elemento en el Explorador |
-| Tab | Completa el nombre; en una carpeta, entra |
-| Retroceso sin texto, Alt+← | Vuelve atrás |
-| Alt+↑ | Sube a la carpeta que contiene la actual |
-| Ctrl+C | Copia la ruta, o el texto seleccionado |
-| Esc | Borra el texto y después oculta la ventana |
-
-Una operación como `(1250+380)*1,16` muestra su resultado, y Entrar lo copia.
-
-También encuentra las aplicaciones del menú Inicio y las páginas de Configuración
-de Windows, incluso sin el servicio en marcha.
-
-### Filtros
-
-Se combinan entre sí y con palabras. Entre comillas pueden llevar espacios. Los
-nombres en inglés también valen.
-
-| Filtro | Ejemplos |
-|---|---|
-| `ext:` | `ext:pdf`, `ext:docx,xlsx`, `*.pdf` |
-| `tipo:` (`type:`) | `documento`, `imagen`, `audio`, `video`, `codigo`, `comprimido`, `carpeta`, `app` |
-| `carpeta:` (`in:`, `folder:`) | `carpeta:descargas`, `carpeta:"C:\Mis cosas"` |
-| `tamaño:` (`size:`) | `>10mb`, `<1gb`, `1mb..5mb`, `grande`, `vacio` |
-| `fecha:` (`date:`) | `hoy`, `ayer`, `semana`, `mes`, `2024`, `2024-05`, `>=10/05/2024`, `2022..2023` |
-| `regex:` | `regex:^img_\d+`, sobre el nombre y sin distinguir mayúsculas |
-
-Si se activa la [búsqueda por contenido](#dentro-de-los-archivos),
-`contenido:contrato` y `contenido:"contrato de alquiler"` buscan solo ahí.
-
-Con solo filtros, lo más reciente sale primero. Las carpetas de Windows valen en
-español y en inglés: `carpeta:descargas` busca también en `Downloads`.
-
-### Orden
-
-Cuenta primero cómo coincide el nombre: exacto, principio, iniciales, palabra,
-parte y parecido. Las aplicaciones suben, y baja lo que está en carpetas del
-sistema, de programas u ocultas. Lo que se abre sube según las veces y lo reciente
-que sea; cada apertura pierde la mitad de su peso en un mes.
-
-Las aperturas se guardan solo en `%LOCALAPPDATA%\Buscador\uso.txt`. Se pueden
-borrar eliminando el archivo, o no guardarse con `historial = no`.
-
-### Dentro de los archivos
-
-Está desactivada. Con `contenido = sí` en los ajustes, a partir de tres letras la
-ventana muestra también los archivos que contienen lo escrito, con el trozo de texto.
-Funciona sin el servicio y admite los mismos filtros.
-
-- **Carpetas:** las personales, sin lo oculto ni lo que generan los programas
-  (`AppData`, `node_modules`, `target`…). Se añaden otras con
-  `contenido_carpetas = C:\Trabajo; D:\Docs`.
-- **Formatos:** PDF, `.doc`, `.xls`, `.ppt` y `.rtf` con los lectores que trae Windows;
-  Office actual y OpenDocument con uno propio, y texto y código directamente.
-- **No se leen** los archivos que están solo en la nube, para no descargarlos, ni los
-  textos de más de 8 MB. Los PDF escaneados no contienen texto. En una hoja de cálculo
-  se encuentran las palabras, no los números.
-- **Privacidad:** el índice, en `%LOCALAPPDATA%\Buscador\contenido`, guarda sin cifrar
-  una copia del texto. Lo protegen los permisos de la carpeta personal, así que puede
-  leerlo un administrador del equipo. Al desactivar la opción y volver a abrir el
-  programa, se borra.
-- **Aislamiento:** lo lee `buscador-contenido`, con los permisos del usuario, prioridad
-  mínima y memoria limitada. Abre los documentos en otro proceso más: si uno dañado lo
-  bloquea o lo cierra, se descarta y se sigue con el siguiente.
-
-### Ajustes
-
-Los ajustes son opcionales y van en `%LOCALAPPDATA%\Buscador\ajustes.txt`. Se leen
-al abrir el programa:
-
-```
-atajo = ctrl+mayús+f
-tema = oscuro
-idioma = es
-win_s = sí
-historial = no
-contenido = sí
-contenido_carpetas = C:\Trabajo; D:\Docs
-```
-
-Sin ellos, el tema y el idioma son los de Windows. `win_s` usa Win+S en lugar de la
-búsqueda de Windows mientras el programa está abierto, sin cambiar el sistema.
-
-La ventana se dibuja con Direct2D sobre la composición de Windows, sin webview. El
-fondo es translúcido en Windows 11 si los efectos de transparencia están activos, y
-liso en otro caso. Los lectores de pantalla todavía no pueden leer su contenido.
-
-## Servicio
-
-Mantiene el índice al día y responde a las búsquedas sin que quien busca necesite
-permisos de administrador. Puede probarse en primer plano, sin instalar nada,
-desde una consola de administrador:
-
-```powershell
-buscador-servicio consola
-```
-
-Y, desde otra consola normal:
-
-```powershell
-buscador vivo
-```
-
-`buscador-servicio instalar --usuario SID` lo instala y `desinstalar` lo elimina
-todo: el servicio y `Archivos de programa\Buscador`. El SID propio se obtiene con
-`whoami /user`. Con `autorizar --usuario SID` y `desautorizar --usuario SID` se
-añaden o quitan otros usuarios sin reinstalar.
-
-**Unidades.** NTFS se sigue con el diario de cambios (USN Journal). exFAT y FAT32
-se vigilan con `ReadDirectoryChangesW`. Si el diario se desborda o se recrea, se
-vuelve a indexar mientras el índice anterior sigue respondiendo. Las unidades de
-red y ReFS las indexará la interfaz con los permisos de cada usuario.
-
-**Seguridad.**
-
-- Cada usuario autorizado tiene su propio pipe. Solo él y el sistema pueden
-  abrirlo, y nunca desde la red.
-- El cliente comprueba que el pipe lo creó el servicio antes de usarlo.
-- Solo se muestran archivos cuyas carpetas podría listar ese usuario, desde la
-  raíz. El número total de coincidencias también lo respeta. Si no se pueden leer
-  los permisos de una carpeta, su contenido no se muestra.
-- exFAT y FAT32 no guardan permisos: su contenido lo ven todos los autorizados.
-- El registro de actividad no incluye nombres de archivo ni búsquedas.
-- El servicio instalado conserva solo dos privilegios: `SeBackupPrivilege` y
-  `SeChangeNotifyPrivilege`.
-
-## Estructura
-
-| Ruta | Contenido |
-|---|---|
-| `crates/core/src/ntfs.rs` | Lectura y análisis de la MFT |
-| `crates/core/src/walk.rs` | Recorrido paralelo para el resto de unidades |
-| `crates/core/src/index.rs` | Índice en columnas contiguas |
-| `crates/core/src/search.rs` | Búsqueda, clasificación y cancelación |
-| `crates/core/src/filter.rs` | Filtros `ext:`, `fecha:`, `tamaño:`… |
-| `crates/core/src/storage.rs` | Copia del índice en disco |
-| `crates/core/src/access.rs` | Qué entradas puede ver cada usuario |
-| `crates/core/src/protocol.rs` | Mensajes entre el servicio y sus clientes |
-| `crates/core/benches/algoritmos.rs` | Comparación de escaneo, trigramas y FST |
-| `crates/win` | Envoltorios seguros de Windows: diario, pipes, permisos |
-| `crates/service` | Servicio: seguimiento de unidades, servidor e instalación |
-| `crates/content` | Búsqueda dentro de los archivos: lectura, índice de texto y proceso |
-| `crates/ui` | Ventana de búsqueda: estado, dibujo y tareas |
-| `crates/cli` | Línea de comandos, mediciones y verificación |
-
-`unsafe` solo aparece en `crates/win`, con cada bloque justificado; los demás lo
-prohíben.
-
-Las pruebas que leen el volumen real necesitan una consola de administrador:
+There is also a command line, `buscador`, which indexes and searches by itself, asks the
+service (`buscador live`), measures, and compares the index with the disk. Without
+arguments it shows its help. The tests that read the real volume need an administrator
+console:
 
 ```powershell
 cargo test --release -p buscador-win -p buscador-service -- --ignored --nocapture
 ```
 
-## Resultados de la fase 1
-
-Medidos en un i5-1335U con NVMe, enchufado, sobre un volumen real de 1.419.772
-entradas (MFT de 1,56 GB).
-
-| Medida | Resultado | Meta |
-|---|---|---|
-| Búsqueda por tecla, p99 | 7,4 ms (máximo 11,2) | 10 ms |
-| Búsqueda por tecla, p99 con 4 hilos | 13,9 ms | 10 ms |
-| Indexación | 4,6 s la primera vez, 1,9 s después | 15 s |
-| Memoria del índice | 87 MB | 200 MB |
-| Cargar el índice guardado | 38 ms | |
-
-Se eligió el escaneo paralelo: iguala a los trigramas en consultas comunes, no
-gasta memoria adicional y sirve para una o dos letras. El FST tarda unos 500 ms
-en buscar una subcadena.
-
-## Resultados de la fase 2
-
-Mismo equipo, servicio en primer plano y cliente sin permisos de administrador.
-
-| Medida | Resultado | Meta |
-|---|---|---|
-| Búsqueda por tecla de extremo a extremo, p99 | 7,2 ms (máximo 10,9) | 10 ms |
-| Un cambio aparece en la búsqueda | 0,26 s (máximo 0,28) | |
-| Ráfaga de 5000 archivos nuevos | completa 0,01-0,1 s después | |
-| Indexar desde cero | 3,2 s | 15 s |
-| Arrancar con el índice guardado | 0,2-0,6 s | |
-| CPU en reposo | 0,1-1,6 % de un núcleo | ≈ 0 % |
-| Memoria del proceso | 110 MB | 200 MB |
-
-Windows puede pasar a los núcleos lentos un programa que no está en primer plano.
-El servicio pide velocidad normal para evitarlo: sin ello, el p99 subía a 17,5 ms.
-
-Tras miles de cambios, una parada y un arranque, de 1,4 millones de entradas solo
-entre 4 y 6 no coincidían con el estado del disco, en archivos que otros programas
-sustituyen continuamente y mientras el seguimiento ya estaba detenido.
-
-Instalado como servicio real, los tiempos son los mismos (p99 de 7,5 ms). Se
-recupera de un cierre forzado y al desinstalarlo no deja servicio, carpeta ni
-procesos.
-
-Privacidad, probada con una segunda cuenta de Windows sin permisos de
-administrador: no vio un archivo guardado en el perfil de otro usuario ni pudo
-abrir su pipe. Al abrir después las carpetas de unos 20.000 resultados
-aparecieron 10 que el Explorador no deja listar, en una carpeta del sistema. Ya
-está corregido: comparado con lo que Windows permite en 206.383 carpetas, el
-filtro coincide en todas.
-
-Al verificar desde una aplicación empaquetada (MSIX), Windows le muestra una
-vista combinada de `AppData`. El recorrido ve entonces rutas que en la MFT están
-en `AppData\Local\Packages\<app>\LocalCache`; no son archivos perdidos.
-
-## Resultados de la fase 3
-
-Mismo equipo, con 1,4 millones de entradas. Se escribe en la ventana real y se mide
-desde la tecla hasta entregar el dibujo a Windows; no incluye lo que tarda la
-pantalla en mostrarlo.
-
-| Medida | Resultado | Meta |
-|---|---|---|
-| Tecla hasta dibujar los resultados, p99 | 8,8 ms (máximo 14,5 en la primera búsqueda) | 10 ms |
-| Mostrar la ventana | 4,7 ms (máximo 6) | 50 ms |
-| CPU con la ventana oculta | 0-0,2 % de un núcleo | ≈ 0 % |
-| Memoria de la ventana | 73 MB | |
-
-Son 312 teclas. En cuatro series de 156 a 312 teclas, tres quedaron entre 8,8 y
-9,2 ms y una subió a 13. La suma de servicio y ventana ronda los 180 MB.
-
-Se repite con `buscador-ventana medir ARCHIVO`; `buscador-ventana capturas CARPETA`
-dibuja escenas de ejemplo sin mostrar nada en pantalla.
-
-## Resultados de la fase 4
-
-Mismo equipo, 1.457.475 entradas y los 100 mejores resultados.
-
-| Medida | p50 | p99 | Meta |
-|---|---|---|---|
-| Búsqueda por tecla en el motor | 2,4 ms | 6,8 ms (máximo 8,5) | 10 ms |
-| `ext:pdf` | 2,3 ms | 2,9 ms | 10 ms |
-| `tipo:imagen` (155.702 archivos) | 7,4 ms | 8,3 ms | 10 ms |
-| `carpeta:windows` (542.596 archivos) | 6,6 ms | 8,4 ms | 10 ms |
-| `regex:^img_\d+` | 6,3 ms | 7,2 ms | 10 ms |
-| Buscar aplicaciones y ajustes, en la ventana | 0,1 ms | 0,4 ms | |
-| Tecla hasta dibujar los resultados | 6,7-8,7 ms | 10,5-12,7 ms | 10 ms |
-
-La última no cumple la meta. Ese día el equipo estaba más cargado: la ventana de la
-fase 3, medida por turnos con esta, dio 10,8-11,0 ms en lugar de los 8,8 de antes.
-Con el servicio de la fase 4 y el portátil con batería subió a 12,6-12,7 ms. El motor
-no es la causa: medido por turnos con el de la fase 3 dio 6,8-6,9 ms frente a 6,7-7,0.
-También subió, de 8,3 a 10,3-10,6 ms, el tiempo hasta ver la letra, que no depende del
-servicio.
-
-El índice ocupa 97 MB, y la ventana 87 MB. Listar las aplicaciones lleva 1,2 s, en
-segundo plano: al arrancar, y al mostrar la ventana si han pasado dos minutos.
-
-## Resultados de la fase 5
-
-Mismo equipo, con batería, sobre las carpetas personales y una más. Son 690 búsquedas letra a letra.
-
-| Medida | p50 | p99 | Máximo |
-|---|---|---|---|
-| Buscar en el índice de texto | 1,5 ms | 9,0-9,7 ms | 15,8 ms |
-| Buscar y preparar cinco resultados con su fragmento | 1,9-2,0 ms | 11,1-12,0 ms | 16,1 ms |
-
-En otra serie de la misma versión, el segundo p99 subió a 15,9 ms. Esta búsqueda va en
-su propio hilo, así que los nombres no la esperan. Para que el fragmento no tarde, la
-frase exacta se busca solo cerca de la primera coincidencia; en un libro largo puede
-mostrarse una palabra suelta.
-
-| Medida | Resultado |
+| Folder | Content |
 |---|---|
-| Primera lectura, con prioridad mínima | 120 s |
-| Memoria durante la primera lectura, todos los procesos | hasta 460 MB |
-| Índice en disco | 35 MB |
-| Arranques siguientes | 0,6 s de CPU |
-| Lector en reposo | 0,00 % de un núcleo, 3-5 MB |
-| Ventana oculta | 0,00 % de un núcleo, 91 MB |
+| `crates/core` | Index, MFT parser, search, filters, ranking and protocol. No Windows calls |
+| `crates/win` | Safe wrappers of the Windows API |
+| `crates/service` | The service: follows the drives and answers searches |
+| `crates/ui` | The search window |
+| `crates/content` | Text of the documents, its index, and previews |
+| `crates/setup` | Installer and uninstaller |
+| `crates/cli` | Command line, measurements and checks |
 
-Un archivo creado, y después borrado, se refleja en la ventana en menos de 12 s, que es
-lo que esperó la prueba. Con la ventana abierta, el parpadeo del cursor gasta un 3 % de
-un núcleo.
+`unsafe` appears only in `crates/win`, and every block explains why it is correct. The
+other crates forbid it.
 
-De la tecla a dibujar los resultados por nombre, en dos series por turnos de 312 teclas:
+## Performance
 
-| Búsqueda por contenido | p50 | p99 | Meta |
-|---|---|---|---|
-| Activada | 8,5-8,8 ms | 12,9-14,6 ms | 10 ms |
-| Desactivada | 9,1 ms | 12,3-13,0 ms | 10 ms |
+Measured on a laptop with an i5-1335U and an NVMe disk, on a real volume with 1.4 million
+files and folders. The goals were set before writing the program.
 
-Ninguna cumple la meta. Activarla añade unos 45 MB a la memoria de la ventana durante
-la medición (148 frente a 104).
+| Measure | Result | Goal |
+|---|---|---|
+| Search per key, in the engine, p99 | 6.8 ms | 10 ms |
+| Search per key, through the service, p99 | 7.2 ms | 10 ms |
+| From the key to the results drawn, p50 | 6.7–9.1 ms | |
+| From the key to the results drawn, p99 | 8.8–14.6 ms | 10 ms, **not always met** |
+| Showing the window | 4.7 ms | 50 ms |
+| First index | 3.2–4.6 s | 15 s |
+| Starting with the saved index | 0.2–0.6 s | |
+| A change appears in the results | 0.26 s | |
+| Memory of the index | 97 MB | 200 MB |
+| Memory of the service and the window | about 200 MB | |
+| Processor use while hidden, service | 0.1–1.6 % of one core | ≈ 0 % |
+| Processor use while hidden, window | 0–0.2 % of one core | ≈ 0 % |
 
-Sin probar: el lector de PDF en Windows 10 y en ARM64, donde solo se ha comprobado que
-compila.
+The time to draw the results varies with the load and the battery of the laptop; most of
+the difference between runs is outside the engine.
 
-Se repite con `buscador-contenido medir CARPETA_DEL_ÍNDICE ARCHIVO`.
+Inside documents, over the personal folders of the same computer:
+
+| Measure | Result |
+|---|---|
+| Search per key, p99 | 9.0–9.7 ms |
+| Search and prepare five results with their text, p99 | 11–16 ms |
+| First reading, at the lowest priority | 120 s, up to 460 MB |
+| Index on disk | 35 MB |
+
+To repeat them: `buscador measure`, `buscador measure-service`,
+`buscador-window measure FILE` and `buscador-reader measure INDEX_FOLDER FILE`.
+
+## Limits
+
+- Network drives and ReFS are not indexed yet. You can browse their folders.
+- Screen readers cannot read the window yet.
+- It has been tested on Windows 11 x64. Windows 10 and ARM64 are only known to compile.
+
+## Contributing
+
+Issues and pull requests are welcome. Before sending one, please run:
+
+```powershell
+cargo fmt --all --check
+cargo clippy --workspace --all-targets
+cargo test --workspace
+```
+
+## License
+
+[MIT](LICENSE). The dependencies keep their own licences, all of them permissive except
+`nucleo-matcher`, which is MPL-2.0 and is used unmodified.

@@ -1,4 +1,4 @@
-//! Textos de la interfaz.
+//! Interface texts.
 
 use crate::files::Kind;
 use buscador_win::desktop::Local;
@@ -9,7 +9,7 @@ pub enum Lang {
     En,
 }
 
-/// Declara cada texto en los dos idiomas.
+/// Declares each text in both languages.
 macro_rules! texts {
     ($($name:ident: $es:literal, $en:literal;)*) => {
         impl Lang {
@@ -36,7 +36,7 @@ texts! {
     application: "Aplicación", "Application";
     setting: "Configuración", "Settings";
     inside: "Dentro de los archivos", "Inside Files";
-    inside_off: "Para buscar dentro de los archivos, añade «contenido = sí» a los ajustes", "To search inside files, add “contenido = sí” to the settings file";
+    inside_off: "Para buscar dentro de los archivos, actívalo en la configuración", "To search inside files, turn it on in the settings";
     inside_reading: "Todavía estoy leyendo tus documentos…", "Still reading your documents…";
     offline: "El servicio del Buscador no está en marcha", "The search service isn’t running";
     indexing: "Preparando el índice…", "Building the index…";
@@ -48,7 +48,41 @@ texts! {
     yesterday: "Ayer", "Yesterday";
     show: "Mostrar el Buscador", "Show Search";
     quit: "Salir", "Quit";
-    hotkey_taken: "Otro programa usa el atajo", "Another program uses the shortcut";
+    hotkey_taken: "Otro programa usa ese atajo", "Another program uses that shortcut";
+    preview: "Vista previa", "Preview";
+    no_preview: "Sin vista previa", "No preview";
+    folder: "Carpeta", "Folder";
+    // Settings panel.
+    settings: "Configuración", "Settings";
+    general: "General", "General";
+    shortcut: "Atajo para abrir el Buscador", "Shortcut to open Buscador";
+    press_keys: "Pulsa las teclas…", "Press the keys…";
+    win_s: "Usar Win+S", "Use Win+S";
+    win_s_note: "En lugar de la búsqueda de Windows, mientras el Buscador está abierto", "Instead of Windows Search, while Buscador is open";
+    startup: "Abrir al iniciar sesión", "Open when I sign in";
+    language: "Idioma", "Language";
+    theme: "Apariencia", "Appearance";
+    like_windows: "Como Windows", "Like Windows";
+    light: "Claro", "Light";
+    dark: "Oscuro", "Dark";
+    files: "Archivos", "Files";
+    open_with: "Abrir un archivo con", "Open a file with";
+    one_click: "Un clic", "One click";
+    two_clicks: "Doble clic", "Double click";
+    show_preview: "Vista previa (Preview)", "Preview";
+    preview_note: "Al hacer un clic en un archivo. También con Ctrl+Y", "When a file is clicked. Also with Ctrl+Y";
+    preview_note_one: "Con un clic para abrir, la vista previa se muestra con Ctrl+Y", "With one click to open, Ctrl+Y shows the preview";
+    history: "Recordar lo que abro", "Remember what I open";
+    history_note: "Así lo más usado sale antes. Al desactivarlo se borra", "So that what you use most comes first. Turning it off erases it";
+    clear_history: "Historial", "History";
+    clear: "Borrar", "Clear";
+    content: "Buscar dentro de los documentos", "Search inside documents";
+    content_note: "Guarda en este equipo una copia de su texto. Al desactivarlo se borra", "Keeps a copy of their text on this computer. Turning it off erases it";
+    remove: "Quitar", "Remove";
+    add: "Añadir…", "Add…";
+    more_folders: "Otras carpetas", "More folders";
+    more_folders_note: "Además de tus carpetas personales", "Besides your personal folders";
+    about: "Código abierto. No envía nada por internet", "Open source. Sends nothing over the internet";
 }
 
 const MONTHS: [[&str; 12]; 2] = [
@@ -140,7 +174,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn da_formato_a_cifras() {
+    fn formats_figures() {
         assert_eq!(Lang::Es.total(1_422_601), "1.422.601 resultados");
         assert_eq!(Lang::En.total(1), "1 result");
         assert_eq!(Lang::En.total(100), "100 results");

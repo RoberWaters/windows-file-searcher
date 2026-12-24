@@ -1,4 +1,4 @@
-//! Uso y mediciones a través del servicio.
+//! Use and measurements through the service.
 
 use crate::Res;
 use crate::measure::{Report, TYPED, percentiles};
@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 fn connect() -> Res<Client> {
     Client::connect().map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "el servicio no está en marcha".into(),
-        _ => format!("no se pudo conectar con el servicio: {e}").into(),
+        std::io::ErrorKind::NotFound => "the service is not running".into(),
+        _ => format!("could not connect to the service: {e}").into(),
     })
 }
 
@@ -35,14 +35,14 @@ fn ask(c: &Client, text: &str, limit: u16) -> Res<(u32, u32, Vec<Item>)> {
             items,
             ..
         } => Ok((total, micros, items)),
-        Response::Status { .. } => Err("respuesta inesperada".into()),
+        Response::Status { .. } => Err("unexpected response".into()),
     }
 }
 
 fn status(c: &Client) -> Res<Vec<VolumeStatus>> {
     match c.ask(&Request::Status { id: 1 })? {
         Response::Status { volumes, .. } => Ok(volumes),
-        Response::Results { .. } => Err("respuesta inesperada".into()),
+        Response::Results { .. } => Err("unexpected response".into()),
     }
 }
 
@@ -50,13 +50,13 @@ pub fn console(max: usize) -> Res<()> {
     let c = connect()?;
     for v in status(&c)? {
         let state = match (v.indexing, v.live) {
-            (true, _) => "indexando",
-            (_, true) => "al día, cambios en vivo",
-            _ => "poniéndose al día",
+            (true, _) => "indexing",
+            (_, true) => "up to date, live changes",
+            _ => "catching up",
         };
-        println!("{} {} entradas, {state}", v.root, v.entries);
+        println!("{} {} entries, {state}", v.root, v.entries);
     }
-    println!("Escribe una búsqueda. Una línea vacía termina.");
+    println!("Type a search. An empty line quits.");
     loop {
         print!("> ");
         std::io::stdout().flush()?;
@@ -72,20 +72,20 @@ pub fn console(max: usize) -> Res<()> {
             let slash = if i.flags & DIR != 0 { "\\" } else { "" };
             println!("{}{slash}", String::from_utf8_lossy(&i.path));
         }
-        println!("— {total} coincidencias en {dt:.2?}");
+        println!("— {total} matches in {dt:.2?}");
     }
 }
 
-/// Comprueba, con la identidad de quien lo ejecuta, que todo lo que devuelve el
-/// servicio está en carpetas que de verdad puede abrir.
+/// Checks, with the identity of whoever runs it, that everything the service returns
+/// is in folders they can really open.
 pub fn audit(texts: &[String], other: Option<&str>) -> Res<()> {
-    println!("Usuario: {}", Token::current()?.sid()?);
+    println!("User: {}", Token::current()?.sid()?);
     if let Some(sid) = other {
         let r = match Connection::open_unchecked(&name_for(sid)) {
-            Ok(_) => "ABIERTO".into(),
-            Err(e) => format!("cerrado ({e})"),
+            Ok(_) => "OPEN".into(),
+            Err(e) => format!("closed ({e})"),
         };
-        println!("Canal de otro usuario: {r}");
+        println!("Another user's pipe: {r}");
     }
     let c = connect()?;
     let t = Instant::now();
@@ -95,12 +95,12 @@ pub fn audit(texts: &[String], other: Option<&str>) -> Res<()> {
     let path = |i: &Item| PathBuf::from(OsString::from_wide(&wtf8_to_utf16(&i.path)));
     for text in texts {
         let (total, _, items) = ask(&c, text, 20)?;
-        println!("«{text}»: {total}");
+        println!("“{text}”: {total}");
         for i in &items {
             println!("    {}", path(i).display());
         }
     }
-    // Abrir cada carpeta es la prueba definitiva, sin pasar por el servicio.
+    // Opening each folder is the definitive test, without going through the service.
     let mut dirs: HashMap<PathBuf, bool> = HashMap::new();
     let (mut seen, mut bad) = (HashSet::new(), 0);
     let letters = ('a'..='z').map(String::from);
@@ -115,7 +115,7 @@ pub fn audit(texts: &[String], other: Option<&str>) -> Res<()> {
             if denied && !seen.contains(&p) {
                 bad += 1;
                 if bad <= 10 {
-                    println!("    INDEBIDO: {}", p.display());
+                    println!("    NOT ALLOWED: {}", p.display());
                 }
             }
             seen.insert(p);
@@ -123,13 +123,13 @@ pub fn audit(texts: &[String], other: Option<&str>) -> Res<()> {
     }
     let n = dirs.len();
     println!(
-        "{} resultados distintos, {n} carpetas abiertas: {bad} indebidos",
+        "{} distinct results, {n} folders opened: {bad} not allowed",
         seen.len()
     );
     Ok(())
 }
 
-/// Repite la búsqueda hasta que `ok` acepte el resultado.
+/// Repeats the search until `ok` accepts the result.
 fn until(c: &Client, text: &str, ok: impl Fn(&[Item]) -> bool) -> Res<Duration> {
     let t = Instant::now();
     loop {
@@ -137,15 +137,15 @@ fn until(c: &Client, text: &str, ok: impl Fn(&[Item]) -> bool) -> Res<Duration> 
             return Ok(t.elapsed());
         }
         if t.elapsed() > Duration::from_secs(10) {
-            return Err(format!("el cambio no llegó en 10 s: {text}").into());
+            return Err(format!("the change did not arrive within 10 s: {text}").into());
         }
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 
-/// Mide a través del servicio. Con `folder`, solo los cambios en esa carpeta.
+/// Measures through the service. With `folder`, only the changes in that folder.
 pub fn measure(folder: Option<&Path>, out: &mut Report) -> Res<()> {
-    // La unidad puede estar recién conectada y no figurar aún.
+    // The drive may have just been connected and not be listed yet.
     let ready = |volumes: &[VolumeStatus]| {
         !volumes.is_empty()
             && volumes.iter().all(|v| v.live)
@@ -162,20 +162,20 @@ pub fn measure(folder: Option<&Path>, out: &mut Report) -> Res<()> {
     let mut volumes = status(&c)?;
     while !ready(&volumes) {
         if t.elapsed() > Duration::from_secs(120) {
-            return Err(format!("no terminó de ponerse al día: {volumes:?}").into());
+            return Err(format!("did not finish catching up: {volumes:?}").into());
         }
         std::thread::sleep(Duration::from_millis(100));
         volumes = status(&c)?;
     }
-    writeln!(out, "Al día a los {:.2?} de esperar", t.elapsed())?;
+    writeln!(out, "Up to date after waiting {:.2?}", t.elapsed())?;
     for v in &volumes {
-        writeln!(out, "    {} {} entradas", v.root, v.entries)?;
+        writeln!(out, "    {} {} entries", v.root, v.entries)?;
     }
     if folder.is_none() {
         typing(&c, out)?;
     }
 
-    writeln!(out, "CAMBIOS EN VIVO (hasta que la búsqueda los refleja)")?;
+    writeln!(out, "LIVE CHANGES (until the search reflects them)")?;
     let tag = format!("bsq{:x}", std::process::id());
     let dir = folder
         .map_or_else(std::env::temp_dir, Into::into)
@@ -185,7 +185,7 @@ pub fn measure(folder: Option<&Path>, out: &mut Report) -> Res<()> {
     let _ = std::fs::remove_dir_all(&dir);
     r?;
     until(&c, &tag, |i| i.is_empty())?;
-    writeln!(out, "    borrado de la carpeta con su contenido: correcto")?;
+    writeln!(out, "    deleting the folder with its contents: OK")?;
     Ok(())
 }
 
@@ -194,13 +194,13 @@ fn typing(c: &Client, out: &mut Report) -> Res<()> {
     ask(c, "a", 100)?;
     writeln!(
         out,
-        "Primera búsqueda (calcula permisos): {:.2?}",
+        "First search (computes permissions): {:.2?}",
         first.elapsed()
     )?;
 
     writeln!(
         out,
-        "BÚSQUEDA POR TECLA a través del servicio, con filtro de permisos"
+        "SEARCH PER KEYSTROKE through the service, with permission filter"
     )?;
     let (mut whole, mut inside) = (Vec::new(), Vec::new());
     for _ in 0..8 {
@@ -214,8 +214,8 @@ fn typing(c: &Client, out: &mut Report) -> Res<()> {
             }
         }
     }
-    writeln!(out, "    de extremo a extremo {}", percentiles(&mut whole))?;
-    writeln!(out, "    dentro del servicio  {}", percentiles(&mut inside))?;
+    writeln!(out, "    end to end         {}", percentiles(&mut whole))?;
+    writeln!(out, "    inside the service {}", percentiles(&mut inside))?;
     Ok(())
 }
 
@@ -232,14 +232,14 @@ fn changes(c: &Client, tag: &str, dir: &Path, out: &mut Report) -> Res<()> {
         times[2].push(until(c, &b, |i| i.iter().any(|i| ends(i, &b)))?);
         let gone = ask(c, &a, 20)?.2;
         if gone.iter().any(|i| ends(i, &a)) {
-            return Err("sigue apareciendo el nombre antiguo".into());
+            return Err("the old name still shows up".into());
         }
         std::fs::remove_file(dir.join(&b))?;
         times[3].push(until(c, &b, |i| !i.iter().any(|i| ends(i, &b)))?);
     }
-    // Renombrar una carpeta cambia la ruta de lo que contiene.
+    // Renaming a folder changes the path of what it contains.
     std::fs::create_dir(dir.join("x"))?;
-    let leaf = format!("{tag}-hoja.txt");
+    let leaf = format!("{tag}-leaf.txt");
     std::fs::write(dir.join("x").join(&leaf), "")?;
     until(c, &leaf, |i| {
         i.iter().any(|i| ends(i, &format!("x\\{leaf}")))
@@ -251,14 +251,13 @@ fn changes(c: &Client, tag: &str, dir: &Path, out: &mut Report) -> Res<()> {
             i.iter().any(|i| ends(i, &format!("{to}\\{leaf}")))
         })?);
     }
-    for (t, name) in
-        times
-            .iter_mut()
-            .zip(["crear", "tamaño", "renombrar", "borrar", "mover carpeta"])
+    for (t, name) in times
+        .iter_mut()
+        .zip(["create", "size", "rename", "delete", "move folder"])
     {
         writeln!(out, "    {name:<14} {}", percentiles(t))?;
     }
-    // Ráfaga: ningún cambio debe perderse.
+    // Burst: no change may be lost.
     let t = Instant::now();
     for n in 0..5000 {
         std::fs::write(dir.join(format!("{tag}-r{n}.dat")), "")?;
@@ -273,26 +272,22 @@ fn changes(c: &Client, tag: &str, dir: &Path, out: &mut Report) -> Res<()> {
         if busy.len() == 1 {
             writeln!(
                 out,
-                "    ráfaga: {total} de 5000 visibles al terminar de crearlos"
+                "    burst: {total} of 5000 visible once all were created"
             )?;
         }
         if total == 5000 {
             break;
         }
         if t.elapsed() > written + Duration::from_secs(20) {
-            return Err(format!("solo aparecen {total} de 5000").into());
+            return Err(format!("only {total} of 5000 show up").into());
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     let late = t.elapsed() - written;
     writeln!(
         out,
-        "    ráfaga de 5000 archivos (creados en {written:.2?}): completa {late:.2?} después"
+        "    burst of 5000 files (created in {written:.2?}): complete {late:.2?} later"
     )?;
-    writeln!(
-        out,
-        "    búsquedas mientras tanto {}",
-        percentiles(&mut busy)
-    )?;
+    writeln!(out, "    searches meanwhile {}", percentiles(&mut busy))?;
     Ok(())
 }

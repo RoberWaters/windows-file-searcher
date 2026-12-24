@@ -1,4 +1,4 @@
-//! Identidades y permisos.
+//! Identities and permissions.
 
 use crate::volume::LiveVolume;
 use crate::{os_error, own, raw, wide};
@@ -29,7 +29,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
-/// Identidad de un usuario que se ha conectado, o la del proceso actual.
+/// Identity of a user who has connected, or that of the current process.
 pub struct Token(pub(crate) OwnedHandle);
 
 impl Token {
@@ -39,8 +39,8 @@ impl Token {
 
     fn of_process(access: u32) -> io::Result<Self> {
         let mut h = HANDLE::default();
-        // SAFETY: `h` es una variable local, y si la llamada acierta contiene un
-        // identificador nuevo del que somos dueños.
+        // SAFETY: `h` is a local variable, and if the call succeeds it holds a new
+        // handle that we own.
         unsafe {
             OpenProcessToken(
                 GetCurrentProcess(),
@@ -52,13 +52,13 @@ impl Token {
         }
     }
 
-    /// Identificador de seguridad en texto, por ejemplo `S-1-5-21-…`.
+    /// Security identifier as text, for example `S-1-5-21-…`.
     pub fn sid(&self) -> io::Result<String> {
-        // Búfer de palabras de 8 bytes: TOKEN_USER contiene un puntero.
+        // Buffer of 8-byte words: TOKEN_USER contains a pointer.
         let mut buf = [0u64; 32];
         let mut n = 0;
-        // SAFETY: el tamaño indicado es el real. Si acierta, el búfer contiene un
-        // TOKEN_USER cuyo SID está dentro del propio búfer, todavía vivo.
+        // SAFETY: the stated size is the real one. On success, the buffer holds a
+        // TOKEN_USER whose SID is inside the buffer itself, still alive.
         unsafe {
             GetTokenInformation(
                 raw(&self.0),
@@ -73,8 +73,8 @@ impl Token {
         }
     }
 
-    /// Indica si este usuario puede listar una carpeta con ese descriptor. Ante
-    /// un error responde que no.
+    /// Tells whether this user can list a folder with that descriptor. On error it
+    /// answers no.
     pub fn can_list(&self, sd: &Descriptor) -> bool {
         let mapping = GENERIC_MAPPING {
             GenericRead: FILE_GENERIC_READ.0,
@@ -82,18 +82,18 @@ impl Token {
             GenericExecute: FILE_GENERIC_EXECUTE.0,
             GenericAll: FILE_ALL_ACCESS.0,
         };
-        // Espacio de sobra para la lista de privilegios que devuelve la API.
+        // More than enough room for the list of privileges that the API returns.
         let mut privileges = [0u64; 64];
         let mut len = size_of_val(&privileges) as u32;
         let (mut granted, mut ok) = (0, BOOL(0));
-        // SAFETY: el descriptor lo entregó Windows en formato autorrelativo y
-        // está alineado; el resto son variables locales con su tamaño real.
+        // SAFETY: Windows delivered the descriptor in self-relative format and it
+        // is aligned; the rest are local variables with their real size.
         let r = unsafe {
             AccessCheck(
                 PSECURITY_DESCRIPTOR(sd.0.as_ptr().cast_mut().cast()),
                 raw(&self.0),
-                // Windows pide ambos para abrir una carpeta con normalidad. Algunas
-                // del sistema conceden solo el primero, y el Explorador no las abre.
+                // Windows asks for both to open a folder normally. Some system ones grant
+                // only the first, and Explorer does not open them.
                 FILE_LIST_DIRECTORY.0 | SYNCHRONIZE.0,
                 &mapping,
                 Some(privileges.as_mut_ptr().cast::<PRIVILEGE_SET>()),
@@ -107,11 +107,11 @@ impl Token {
 }
 
 /// # Safety
-/// `sid` debe apuntar a un SID válido.
+/// `sid` must point to a valid SID.
 unsafe fn sid_text(sid: PSID) -> io::Result<String> {
     let mut text = PWSTR::null();
-    // SAFETY: `sid` es válido según el contrato. El texto lo reserva Windows,
-    // termina en cero y se libera aquí, una sola vez.
+    // SAFETY: `sid` is valid per the contract. Windows allocates the text, which
+    // is zero-terminated and freed here, only once.
     unsafe {
         ConvertSidToStringSidW(sid, &mut text).map_err(os_error)?;
         let s = String::from_utf16_lossy(text.as_wide());
@@ -120,15 +120,15 @@ unsafe fn sid_text(sid: PSID) -> io::Result<String> {
     }
 }
 
-/// Descriptor de seguridad autorrelativo, alineado a 8 bytes.
+/// Self-relative security descriptor, aligned to 8 bytes.
 pub struct Descriptor(Vec<u64>);
 
 impl Descriptor {
-    /// Descriptor a partir de su descripción. Lo usan las pruebas.
+    /// Descriptor from its description. Used by the tests.
     pub fn from_sddl(sddl: &str) -> io::Result<Self> {
         let a = Attributes::from_sddl(sddl)?;
-        // SAFETY: Windows entrega un descriptor autorrelativo, contiguo, de esa
-        // longitud. El destino tiene al menos ese tamaño.
+        // SAFETY: Windows delivers a self-relative, contiguous descriptor of that
+        // length. The destination has at least that size.
         unsafe {
             let n = GetSecurityDescriptorLength(a.sd) as usize;
             let mut buf = vec![0u64; n.div_ceil(8)];
@@ -138,9 +138,9 @@ impl Descriptor {
     }
 }
 
-/// Lee el descriptor de una carpeta a partir de su número de registro, junto con
-/// el identificador que NTFS le asigna. `volume` es cualquier archivo abierto en
-/// ese volumen. Requiere el privilegio de copia de seguridad.
+/// Reads the descriptor of a folder from its record number, along with the
+/// identifier that NTFS assigns to it. `volume` is any file open on that volume.
+/// Requires the backup privilege.
 pub fn directory_security(
     volume: &LiveVolume,
     record: u32,
@@ -161,8 +161,8 @@ pub fn directory_security(
             FileId: (u64::from(record) | u64::from(seq) << 48) as i64,
         },
     };
-    // SAFETY: `what` está inicializado según su tipo y vive durante la llamada;
-    // el identificador devuelto es nuevo y nuestro.
+    // SAFETY: `what` is initialized according to its type and lives during the call;
+    // the returned handle is new and ours.
     let dir = unsafe {
         OpenFileById(
             raw(volume.0.file()),
@@ -176,8 +176,8 @@ pub fn directory_security(
         .map_err(os_error)?
     };
     let sd = read_descriptor(&dir)?;
-    // Si los permisos cambiaron entretanto, el descriptor podría corresponder a
-    // otro identificador. Guardarlo mal sería peor que no guardarlo.
+    // If the permissions changed in the meantime, the descriptor could belong to
+    // another identifier. Storing it wrongly would be worse than not storing it.
     Ok((identity()? == Some((seq, id))).then_some((id, sd)))
 }
 
@@ -190,7 +190,7 @@ pub(crate) fn read_descriptor(h: &OwnedHandle) -> io::Result<Descriptor> {
     loop {
         let mut need = 0;
         let size = size_of_val(buf.as_slice()) as u32;
-        // SAFETY: el búfer tiene `size` bytes y vive durante la llamada.
+        // SAFETY: the buffer has `size` bytes and lives during the call.
         let r = unsafe {
             GetKernelObjectSecurity(
                 raw(h),
@@ -208,12 +208,12 @@ pub(crate) fn read_descriptor(h: &OwnedHandle) -> io::Result<Descriptor> {
     }
 }
 
-/// Activa un privilegio que el proceso ya posee, como `SeBackupPrivilege`.
+/// Enables a privilege that the process already holds, such as `SeBackupPrivilege`.
 pub fn enable_privilege(name: &str) -> io::Result<()> {
     let token = Token::of_process((TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY).0)?;
     let name = wide(name);
     let mut luid = LUID::default();
-    // SAFETY: `name` termina en cero y todo vive durante las llamadas.
+    // SAFETY: `name` is zero-terminated and everything lives during the calls.
     unsafe {
         LookupPrivilegeValueW(PCWSTR::null(), PCWSTR(name.as_ptr()), &mut luid)
             .map_err(os_error)?;
@@ -225,7 +225,7 @@ pub fn enable_privilege(name: &str) -> io::Result<()> {
             }],
         };
         AdjustTokenPrivileges(raw(&token.0), false, Some(&new), 0, None, None).map_err(os_error)?;
-        // La función acierta aunque el proceso no tenga el privilegio.
+        // The function succeeds even if the process does not have the privilege.
         if GetLastError() == ERROR_NOT_ALL_ASSIGNED {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -233,22 +233,22 @@ pub fn enable_privilege(name: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Atributos de seguridad creados a partir de su descripción en SDDL.
+/// Security attributes created from their SDDL description.
 pub struct Attributes {
     sd: PSECURITY_DESCRIPTOR,
 }
 
-// SAFETY: el descriptor no se modifica tras crearlo y se libera una sola vez.
+// SAFETY: the descriptor is not modified after creation and is freed only once.
 unsafe impl Send for Attributes {}
-// SAFETY: solo se lee.
+// SAFETY: it is only read.
 unsafe impl Sync for Attributes {}
 
 impl Attributes {
     pub fn from_sddl(sddl: &str) -> io::Result<Self> {
         let text = wide(sddl);
         let mut sd = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: `text` termina en cero; el descriptor lo reserva Windows y lo
-        // libera `Drop`.
+        // SAFETY: `text` is zero-terminated; Windows allocates the descriptor and
+        // `Drop` frees it.
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 PCWSTR(text.as_ptr()),
@@ -272,16 +272,16 @@ impl Attributes {
 
 impl Drop for Attributes {
     fn drop(&mut self) {
-        // SAFETY: lo reservó Windows con LocalAlloc y nadie más lo libera.
+        // SAFETY: Windows allocated it with LocalAlloc and nobody else frees it.
         unsafe { LocalFree(Some(HLOCAL(self.sd.0))) };
     }
 }
 
-/// Dueño de un objeto del sistema, como un pipe.
+/// Owner of a system object, such as a pipe.
 pub(crate) fn owner(h: &OwnedHandle) -> io::Result<String> {
     let mut sid = PSID::default();
     let mut sd = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: `sid` apunta dentro de `sd`, que se libera después de usarlo.
+    // SAFETY: `sid` points inside `sd`, which is freed after using it.
     unsafe {
         let e = GetSecurityInfo(
             raw(h),

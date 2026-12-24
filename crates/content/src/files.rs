@@ -1,4 +1,4 @@
-//! Qué archivos se leen y cómo.
+//! Which files are read and how.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::Metadata;
@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
     Pdf,
-    /// Archivos ZIP con XML dentro: Office desde 2007 y OpenDocument.
+    /// ZIP files with XML inside: Office since 2007 and OpenDocument.
     Office,
-    /// Con un lector de Windows.
+    /// With a Windows reader.
     Windows,
     Text,
 }
@@ -29,13 +29,13 @@ const FORMATS: [(Format, &str); 4] = [
     ),
 ];
 
-/// Un texto mayor suele ser un volcado de datos, no algo escrito.
+/// A larger text is usually a data dump, not something written.
 const TEXT_MAX: u64 = 8 << 20;
-/// Se lee entero en memoria, dentro del límite del proceso lector.
+/// Read whole into memory, within the reader process limit.
 const DOCUMENT_MAX: u64 = 256 << 20;
 
 pub fn format(path: &Path) -> Option<Format> {
-    // Word y Excel crean estos archivos mientras un documento está abierto.
+    // Word and Excel create these files while a document is open.
     if path.file_name()?.to_str()?.starts_with("~$") {
         return None;
     }
@@ -46,10 +46,10 @@ pub fn format(path: &Path) -> Option<Format> {
         .map(|(f, _)| *f)
 }
 
-/// Versión de un archivo: si no cambia, no se vuelve a leer.
+/// Version of a file: if it does not change, it is not read again.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Stamp {
-    /// Fecha de Windows, en unidades de 100 nanosegundos.
+    /// Windows time, in units of 100 nanoseconds.
     pub modified: u64,
     pub size: u64,
 }
@@ -63,7 +63,7 @@ impl Stamp {
     }
 }
 
-/// El contenido no está en este equipo: abrirlo lo descargaría.
+/// The content is not on this computer: opening it would download it.
 pub fn in_cloud(m: &Metadata) -> bool {
     const OFFLINE: u32 = 0x1000;
     const RECALL_ON_OPEN: u32 = 0x4_0000;
@@ -71,7 +71,7 @@ pub fn in_cloud(m: &Metadata) -> bool {
     m.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
 }
 
-/// Lo que generan los programas y no ha escrito nadie.
+/// What programs generate and nobody has written.
 const GENERATED: &str = "node_modules appdata target __pycache__ venv site-packages dist build \
                          vendor obj bin $recycle.bin";
 
@@ -82,20 +82,20 @@ fn skipped(name: &str) -> bool {
             .any(|g| g.eq_ignore_ascii_case(name))
 }
 
-/// Indica si `folder`, relativa a una de las carpetas elegidas, se recorre.
+/// Tells whether `folder`, relative to one of the chosen folders, is walked.
 pub fn followed(folder: &Path) -> bool {
     !folder
         .components()
         .any(|c| skipped(&c.as_os_str().to_string_lossy()))
 }
 
-/// Lo que se ha visto al recorrer algunas carpetas.
+/// What was seen while walking some folders.
 #[derive(Default)]
 pub struct Scan {
     pub found: BTreeMap<PathBuf, Found>,
-    /// Carpetas leídas: de estas se sabe todo lo que contienen.
+    /// Folders that were read: everything they contain is known.
     pub listed: BTreeSet<PathBuf>,
-    /// Carpetas que existen, pero que no se han leído o no se han podido leer.
+    /// Folders that exist but were not read or could not be read.
     pub unsure: BTreeSet<PathBuf>,
 }
 
@@ -104,8 +104,8 @@ pub struct Found {
     pub in_cloud: bool,
 }
 
-/// Recorre una carpeta sin abrir ningún archivo. No entra en las de `seen`, que ya
-/// se conocen y avisan por su cuenta cuando algo cambia dentro.
+/// Walks a folder without opening any file. It does not enter those in `seen`, which
+/// are already known and report on their own when something changes inside.
 pub fn scan(folder: &Path, seen: &BTreeSet<PathBuf>, out: &mut Scan) {
     const HIDDEN: u32 = 2;
     let mut pending = vec![folder.to_owned()];
@@ -122,8 +122,8 @@ pub fn scan(folder: &Path, seen: &BTreeSet<PathBuf>, out: &mut Scan) {
         for e in list.flatten() {
             let Ok(m) = e.metadata() else { continue };
             let path = e.path();
-            // Los enlaces a otras carpetas, que podrían formar un ciclo, no
-            // cuentan como carpetas.
+            // Links to other folders, which could form a cycle, do not
+            // count as folders.
             if m.is_dir() {
                 let hidden = m.file_attributes() & HIDDEN != 0;
                 if hidden || skipped(&e.file_name().to_string_lossy()) {
@@ -142,7 +142,7 @@ pub fn scan(folder: &Path, seen: &BTreeSet<PathBuf>, out: &mut Scan) {
                 None => continue,
             };
             let stamp = Stamp::of(&m);
-            // Las rutas que no son texto válido no se pueden guardar en el índice.
+            // Paths that are not valid text cannot be stored in the index.
             if stamp.size > 0 && stamp.size <= limit && path.to_str().is_some() {
                 let in_cloud = in_cloud(&m);
                 out.found.insert(path, Found { stamp, in_cloud });
@@ -153,13 +153,13 @@ pub fn scan(folder: &Path, seen: &BTreeSet<PathBuf>, out: &mut Scan) {
 }
 
 impl Scan {
-    /// `true` si `path` estaba en una carpeta que se ha leído y ya no está, `false`
-    /// si no se sabe.
+    /// `true` if `path` was in a folder that has been read and is no longer there,
+    /// `false` if unknown.
     fn gone(&self, path: &Path) -> bool {
         if self.found.contains_key(path) {
             return false;
         }
-        // La carpeta leída más cercana, y lo que cuelga de ella hacia `path`.
+        // The nearest folder that was read, and what hangs from it towards `path`.
         let mut below = path;
         while let Some(dir) = below.parent() {
             if self.listed.contains(dir) {
@@ -170,25 +170,25 @@ impl Scan {
         false
     }
 
-    /// Actualiza la lista de carpetas conocidas.
+    /// Updates the list of known folders.
     pub fn apply(&self, seen: &mut BTreeSet<PathBuf>) {
         seen.retain(|d| self.listed.contains(d) || !self.gone(d));
         seen.extend(self.listed.iter().cloned());
     }
 }
 
-/// Qué hay que cambiar en el índice.
+/// What has to change in the index.
 #[derive(Default, Debug, PartialEq)]
 pub struct Plan {
     pub remove: Vec<PathBuf>,
-    /// Lo más reciente primero, que es lo que antes se buscará.
+    /// Most recent first, which is what will be searched for soonest.
     pub read: Vec<PathBuf>,
 }
 
 pub fn plan(known: &BTreeMap<PathBuf, Stamp>, scan: &Scan) -> Plan {
     let mut p = Plan::default();
     for path in known.keys() {
-        // Si ha cambiado y no se puede leer, lo que dice el índice ya no vale.
+        // If it changed and cannot be read, what the index says is no longer valid.
         let stale = scan
             .found
             .get(path)
@@ -212,7 +212,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn elige_los_formatos_y_las_carpetas() {
+    fn chooses_formats_and_folders() {
         let f = |s: &str| format(Path::new(s));
         assert_eq!(f(r"C:\a\Informe.PDF"), Some(Format::Pdf));
         assert_eq!(f("a.docx"), Some(Format::Office));
@@ -228,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn solo_lee_lo_que_ha_cambiado() {
+    fn reads_only_what_changed() {
         let stamp = |n| Stamp {
             modified: n,
             size: 1,
@@ -250,7 +250,7 @@ mod tests {
             (r"C:\d\igual.txt", 1, false),
             (r"C:\d\cambia.txt", 2, false),
             (r"C:\d\nuevo.txt", 3, false),
-            // Ya leído antes de quedarse solo en la nube: sigue valiendo.
+            // Read before it became cloud-only: still valid.
             (r"C:\d\nube.txt", 1, true),
             (r"C:\d\cambia-nube.txt", 2, true),
             (r"C:\d\nuevo-nube.txt", 1, true),
@@ -271,13 +271,13 @@ mod tests {
             ])
         );
         assert_eq!(p.read, paths(&[r"C:\d\nuevo.txt", r"C:\d\cambia.txt"]));
-        // Un disco desconectado no borra lo que se sabía de él.
+        // A disconnected drive does not erase what was known about it.
         assert_eq!(plan(&known, &Scan::default()), Plan::default());
     }
 
     #[test]
-    fn vuelve_a_mirar_solo_lo_necesario() {
-        let dir = std::env::temp_dir().join(format!("buscador-mira-{}", std::process::id()));
+    fn rescans_only_what_is_needed() {
+        let dir = std::env::temp_dir().join(format!("buscador-scan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for d in ["a/b", "vieja/x", "node_modules"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();

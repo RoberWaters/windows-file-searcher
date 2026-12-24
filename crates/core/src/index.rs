@@ -1,51 +1,51 @@
-//! Índice compacto de un volumen.
+//! Compact index of a volume.
 //!
-//! Cada columna es un único vector contiguo; no hay asignaciones por archivo.
-//! Los nombres normalizados forman un bloque separado por ceros, que es lo que
-//! recorre la búsqueda. El nombre original no se guarda aparte: un bit por byte
-//! indica las mayúsculas, y solo los nombres con acentos u otras diferencias
-//! conservan una copia completa en `alt`.
+//! Each column is a single contiguous vector; there are no per-file allocations.
+//! The normalized names form a zero-separated block, which is what the search
+//! scans. The original name is not stored apart: one bit per byte marks the
+//! uppercase letters, and only names with accents or other differences keep a
+//! full copy in `alt`.
 //!
-//! Cada entrada señala a su carpeta por número de registro, no por posición. Así
-//! renombrar o mover una carpeta no obliga a tocar lo que contiene. Los cambios
-//! se añaden al final y las entradas antiguas quedan marcadas como borradas
-//! hasta que se compacta el índice.
+//! Each entry points to its folder by record number, not by position. So renaming
+//! or moving a folder does not require touching what it contains. Changes are
+//! appended at the end and old entries stay marked as deleted until the index is
+//! compacted.
 
 use crate::text;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-/// Ausencia de entrada, de padre o de número de registro.
+/// Absence of an entry, parent or record number.
 pub const NONE: u32 = u32::MAX;
 
 pub mod flags {
     pub const DIR: u8 = 1;
     pub const HIDDEN: u8 = 2;
     pub const SYSTEM: u8 = 4;
-    /// Borrada, o sin una cadena de carpetas que llegue a la raíz.
+    /// Deleted, or without a chain of folders reaching the root.
     pub const DELETED: u8 = 8;
-    /// El nombre original está en la columna `alt`.
+    /// The original name is in the `alt` column.
     pub const ALT: u8 = 16;
-    /// Dentro de una carpeta del sistema, de un programa o de datos internos. Lo
-    /// calcula el índice, y solo influye en el orden de los resultados.
+    /// Inside a system folder, a program folder or internal data. The index
+    /// computes it, and it only affects the order of the results.
     pub const INNER: u8 = 32;
 }
 
-/// Datos de una entrada, aparte de su nombre.
+/// Data of an entry, apart from its name.
 #[derive(Clone, Copy, Debug)]
 pub struct Meta {
-    /// Número de registro de la carpeta que la contiene.
+    /// Record number of the containing folder.
     pub parent: u32,
-    /// Número de registro propio: el de la MFT, o uno correlativo.
+    /// Own record number: the MFT one, or a sequential one.
     pub record: u32,
-    /// Tamaño del archivo. En las carpetas, identificador de seguridad de NTFS.
+    /// File size. For folders, NTFS security identifier.
     pub size: u64,
-    /// Segundos desde 1970.
+    /// Seconds since 1970.
     pub mtime: u32,
     pub flags: u8,
 }
 
-/// Grupo de entradas construido por un hilo.
+/// Group of entries built by one thread.
 #[derive(Default)]
 pub struct Segment {
     pub(crate) off: Vec<u32>,
@@ -80,15 +80,15 @@ impl Segment {
         self.scratch = raw;
     }
 
-    /// Descarta los números de registro que no cumplen `valid`. Un volumen dañado
-    /// puede contener cualquier valor, y el índice reserva memoria hasta el mayor.
+    /// Discards the record numbers that do not satisfy `valid`. A damaged volume
+    /// can contain any value, and the index allocates memory up to the highest.
     pub(crate) fn forget_records(&mut self, valid: impl Fn(u32) -> bool) {
         for r in self.record.iter_mut().filter(|r| !valid(**r)) {
             *r = NONE;
         }
     }
 
-    /// Añade una entrada cuyo nombre está en WTF-8.
+    /// Adds an entry whose name is in WTF-8.
     pub fn push(&mut self, raw: &[u8], meta: Meta) {
         let id = self.off.len() as u32;
         self.off.push(self.pool.len() as u32);
@@ -109,9 +109,9 @@ impl Segment {
     }
 }
 
-/// Añade a `pool` el nombre normalizado y un cero, y marca sus mayúsculas.
-/// Devuelve la máscara de caracteres y si basta con esas marcas para recuperar
-/// el nombre original.
+/// Appends the normalized name and a zero to `pool`, and marks its uppercase.
+/// Returns the character mask and whether those marks are enough to recover the
+/// original name.
 fn push_name(raw: &[u8], pool: &mut Vec<u8>, upper: &mut Vec<u64>) -> (u64, bool) {
     let start = pool.len();
     if raw.is_ascii() {
@@ -147,7 +147,7 @@ fn size_column(meta: &Meta) -> u32 {
     }
 }
 
-/// Exacto hasta 2 GiB; por encima, redondeado hacia arriba a 4 KiB (máx. 8 TiB).
+/// Exact up to 2 GiB; above that, rounded up to 4 KiB (max. 8 TiB).
 pub fn pack_size(s: u64) -> u32 {
     const BIG: u32 = 1 << 31;
     if s < u64::from(BIG) {
@@ -170,7 +170,7 @@ pub struct TooLarge;
 
 impl std::fmt::Display for TooLarge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("el volumen supera la capacidad del índice (4 GiB de nombres)")
+        f.write_str("the volume exceeds the index capacity (4 GiB of names)")
     }
 }
 
@@ -178,9 +178,9 @@ impl std::error::Error for TooLarge {}
 
 #[derive(Default, Debug, PartialEq)]
 pub struct Index {
-    /// Prefijo de todas las rutas, terminado en `\`.
+    /// Prefix of all paths, ending in `\`.
     pub(crate) root: String,
-    /// `len() + 1` posiciones dentro de `pool`.
+    /// `len() + 1` positions within `pool`.
     pub(crate) off: Vec<u32>,
     pub(crate) pool: Vec<u8>,
     pub(crate) upper: Vec<u64>,
@@ -193,27 +193,27 @@ pub struct Index {
     pub(crate) mtime: Vec<u32>,
     pub(crate) flags: Vec<u8>,
     pub(crate) mask: Vec<u64>,
-    /// De número de registro a su primera entrada. No se guarda en disco.
+    /// From record number to its first entry. Not stored on disk.
     pub(crate) by_record: Vec<u32>,
-    /// Enlaces físicos: de una entrada a la siguiente del mismo archivo.
+    /// Hard links: from one entry to the next of the same file.
     pub(crate) next_link: HashMap<u32, u32>,
-    /// Entradas marcadas como borradas.
+    /// Entries marked as deleted.
     pub(crate) dead: usize,
 }
 
-/// Estado actual de un archivo o carpeta, leído del disco.
+/// Current state of a file or folder, read from disk.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileState {
     pub flags: u8,
     pub mtime: u32,
-    /// Como en [`Meta::size`].
+    /// As in [`Meta::size`].
     pub size: u64,
-    /// Registro de la carpeta y nombre en WTF-8 de cada enlace.
+    /// Folder record and WTF-8 name of each link.
     pub names: Vec<(u32, Vec<u8>)>,
 }
 
-/// Reserva con holgura pequeña: duplicar la capacidad, como hace `Vec`, podría
-/// malgastar decenas de megabytes.
+/// Reserves with little slack: doubling the capacity, as `Vec` does, could
+/// waste tens of megabytes.
 fn make_room<T>(v: &mut Vec<T>, extra: usize) {
     if v.capacity() - v.len() < extra {
         v.reserve_exact(extra.max(v.len() / 32).max(1024));
@@ -221,10 +221,10 @@ fn make_room<T>(v: &mut Vec<T>, extra: usize) {
 }
 
 impl Index {
-    /// Une los segmentos en orden. `parent` se copia sin interpretar.
+    /// Joins the segments in order. `parent` is copied without interpreting it.
     pub fn from_segments(root: &str, segments: Vec<Segment>) -> Result<Self, TooLarge> {
-        // Cada segmento empieza en un múltiplo de 64 para poder copiar el mapa
-        // de mayúsculas por palabras.
+        // Each segment starts at a multiple of 64 so that the uppercase bitmap
+        // can be copied word by word.
         let pool_len: usize = segments
             .iter()
             .map(|s| s.pool.len().next_multiple_of(64))
@@ -275,13 +275,13 @@ impl Index {
         Ok(ix)
     }
 
-    /// Recalcula las estructuras que no se guardan en disco.
+    /// Recomputes the structures that are not stored on disk.
     pub(crate) fn rebuild_lookup(&mut self) {
         let live = |i: &usize| self.flags[*i] & flags::DELETED == 0 && self.record[*i] != NONE;
         let top = (0..self.len()).filter(live).map(|i| self.record[i]).max();
         let mut by_record = vec![NONE; top.map_or(0, |t| t as usize + 1)];
         let mut next_link = HashMap::new();
-        // Al revés, para que cada cadena quede en orden ascendente.
+        // In reverse, so that each chain ends up in ascending order.
         for i in (0..self.len()).rev().filter(live) {
             let slot = &mut by_record[self.record[i] as usize];
             if *slot != NONE {
@@ -299,9 +299,9 @@ impl Index {
         self.mark_inner();
     }
 
-    /// Marca lo que está dentro de carpetas internas, a cualquier nivel.
+    /// Marks what is inside internal folders, at any level.
     fn mark_inner(&mut self) {
-        // Por registro de carpeta: 1 si su contenido es normal, 2 si es interno.
+        // By folder record: 1 if its content is normal, 2 if it is internal.
         let mut known = vec![0u8; self.by_record.len()];
         let mut chain = Vec::new();
         for id in 0..self.len() {
@@ -336,7 +336,7 @@ impl Index {
         self.flags[i] = self.flags[i] & !flags::INNER | if inner { flags::INNER } else { 0 };
     }
 
-    /// Indica si esta carpeta, por sí misma, guarda contenido interno.
+    /// Tells whether this folder, by itself, holds internal content.
     fn shelters(&self, dir: u32) -> bool {
         const ANYWHERE: [&[u8]; 4] = [
             b"node_modules",
@@ -352,7 +352,7 @@ impl Index {
         ];
         let parent = self.parent[dir as usize];
         if parent == NONE {
-            // Windows marca la raíz de cada unidad como oculta.
+            // Windows marks the root of each drive as hidden.
             return false;
         }
         let name = self.folded(dir);
@@ -365,13 +365,13 @@ impl Index {
                     .is_some_and(|p| self.parent[p as usize] == NONE)
     }
 
-    /// Indica si lo que hay en la carpeta es interno, por ella o por las suyas.
+    /// Tells whether what is in the folder is internal, due to it or its ancestors.
     fn holds_inner(&self, record: u32) -> bool {
         self.first(record)
             .is_some_and(|d| self.flags(d) & flags::INNER != 0 || self.shelters(d))
     }
 
-    /// Entradas almacenadas, incluidas las borradas.
+    /// Stored entries, including deleted ones.
     pub fn len(&self) -> usize {
         self.parent.len()
     }
@@ -400,7 +400,7 @@ impl Index {
         self.flags(id) & flags::DELETED != 0
     }
 
-    /// Tamaño en bytes; cero en las carpetas.
+    /// Size in bytes; zero for folders.
     pub fn size(&self, id: u32) -> u64 {
         if self.is_dir(id) {
             0
@@ -409,7 +409,7 @@ impl Index {
         }
     }
 
-    /// Identificador de seguridad de una carpeta de NTFS.
+    /// Security identifier of an NTFS folder.
     pub fn security_id(&self, id: u32) -> Option<u32> {
         self.is_dir(id).then(|| self.size[id as usize])
     }
@@ -422,18 +422,18 @@ impl Index {
         self.record[id as usize]
     }
 
-    /// Entrada de la carpeta que la contiene. `None` en la raíz, y también si
-    /// la carpeta ya no existe.
+    /// Entry of the containing folder. `None` for the root, and also if the folder
+    /// no longer exists.
     pub fn parent(&self, id: u32) -> Option<u32> {
         self.first(self.parent[id as usize])
     }
 
-    /// Registro de la carpeta que la contiene; [`NONE`] en la raíz.
+    /// Record of the containing folder; [`NONE`] for the root.
     pub fn parent_record(&self, id: u32) -> u32 {
         self.parent[id as usize]
     }
 
-    /// Primera entrada viva de un registro.
+    /// First live entry of a record.
     pub fn first(&self, record: u32) -> Option<u32> {
         self.by_record
             .get(record as usize)
@@ -441,13 +441,13 @@ impl Index {
             .filter(|i| *i != NONE)
     }
 
-    /// Todas las entradas vivas de un registro: más de una si hay enlaces físicos.
+    /// All live entries of a record: more than one if there are hard links.
     pub fn entries(&self, record: u32) -> impl Iterator<Item = u32> + '_ {
         std::iter::successors(self.first(record), |i| self.next_link.get(i).copied())
     }
 
-    /// Contenido directo de una carpeta. Recorre todo el índice, así que solo
-    /// conviene para operaciones poco frecuentes.
+    /// Direct contents of a folder. Walks the whole index, so it is only suitable
+    /// for infrequent operations.
     pub fn children(&self, record: u32) -> impl Iterator<Item = u32> + '_ {
         let same = self
             .parent
@@ -457,8 +457,8 @@ impl Index {
         same.map(|(i, _)| i as u32).filter(|i| !self.is_deleted(*i))
     }
 
-    /// Registro de la carpeta a la que se llega desde la raíz por estos nombres,
-    /// sin distinguir mayúsculas.
+    /// Record of the folder reached from the root through these names, ignoring
+    /// case.
     pub fn find_dir(&self, names: &[&str]) -> Option<u32> {
         let root = (0..self.len() as u32)
             .find(|i| self.parent[*i as usize] == NONE && !self.is_deleted(*i))?;
@@ -471,7 +471,7 @@ impl Index {
         Some(record)
     }
 
-    /// Borra lo que haya quedado dentro de carpetas que ya no existen.
+    /// Deletes whatever has been left inside folders that no longer exist.
     pub fn prune(&mut self) {
         let root = (0..self.len() as u32)
             .find(|i| self.parent[*i as usize] == NONE && !self.is_deleted(*i));
@@ -480,21 +480,21 @@ impl Index {
         }
     }
 
-    /// Identificadores de seguridad en uso, cada uno con una carpeta de ejemplo.
+    /// Security identifiers in use, each with an example folder.
     pub fn security_ids(&self) -> HashMap<u32, u32> {
         let dirs = (0..self.len() as u32).filter(|i| !self.is_deleted(*i));
         dirs.filter_map(|i| Some((self.security_id(i)?, self.record(i))))
             .collect()
     }
 
-    /// Mayor número de registro conocido, más uno.
+    /// Highest known record number, plus one.
     pub fn record_limit(&self) -> usize {
         self.by_record.len()
     }
 
-    /// Hace que el índice refleje el estado actual de un registro; `None` si ya
-    /// no existe. Puede repetirse sin efecto. Devuelve si ha cambiado alguna
-    /// carpeta, porque entonces cambian rutas o permisos de su contenido.
+    /// Makes the index reflect the current state of a record; `None` if it no longer
+    /// exists. Can be repeated with no effect. Returns whether any folder changed,
+    /// because then the paths or permissions of its contents change.
     pub fn sync(&mut self, record: u32, state: Option<&FileState>) -> Result<bool, TooLarge> {
         let old: Vec<u32> = self.entries(record).collect();
         let empty = FileState::default();
@@ -560,7 +560,7 @@ impl Index {
             let inner = self.holds_inner(self.parent[id as usize]);
             self.set_inner(id as usize, inner);
         }
-        // Al mover o renombrar una carpeta puede cambiar todo lo que contiene.
+        // Moving or renaming a folder can change everything it contains.
         if is_dir && was_dir && held_inner != self.holds_inner(record) {
             self.mark_inner();
         }
@@ -568,7 +568,7 @@ impl Index {
     }
 
     fn append(&mut self, raw: &[u8], meta: Meta) -> Result<u32, TooLarge> {
-        // Un nombre normalizado ocupa como mucho el triple que el original.
+        // A normalized name takes at most three times the space of the original.
         let most = raw.len() * 3 + 64;
         let limit = NONE as usize;
         if self.pool.len() + most >= limit || self.alt.len() + most >= limit {
@@ -603,12 +603,12 @@ impl Index {
         Ok(id)
     }
 
-    /// Indica si conviene recuperar el espacio de las entradas borradas.
+    /// Tells whether it is worth reclaiming the space of the deleted entries.
     pub fn wasteful(&self) -> bool {
         self.dead > 20_000.max(self.len() / 5)
     }
 
-    /// Copia sin entradas borradas.
+    /// Copy without deleted entries.
     pub fn compacted(&self) -> Result<Index, TooLarge> {
         let mut segments = vec![Segment::default()];
         let mut raw = Vec::new();
@@ -641,18 +641,18 @@ impl Index {
         Index::from_segments(&self.root, segments)
     }
 
-    /// Nombre en minúsculas y sin acentos.
+    /// Name in lowercase and without accents.
     pub fn folded(&self, id: u32) -> &[u8] {
         let i = id as usize;
         let mut s = &self.pool[self.off[i] as usize..self.off[i + 1] as usize];
-        // El último de cada segmento puede llevar varios ceros de relleno.
+        // The last one of each segment may carry several padding zeros.
         while let [rest @ .., 0] = s {
             s = rest;
         }
         s
     }
 
-    /// Escribe en `out` el nombre original, en WTF-8.
+    /// Writes the original name to `out`, in WTF-8.
     pub fn name_into(&self, id: u32, out: &mut Vec<u8>) {
         if self.flags(id) & flags::ALT != 0 {
             if let Ok(k) = self.alt_ids.binary_search(&id) {
@@ -681,11 +681,11 @@ impl Index {
         String::from_utf8_lossy(&b).into_owned()
     }
 
-    /// Ruta exacta en WTF-8.
+    /// Exact path in WTF-8.
     pub fn path_wtf8(&self, id: u32) -> Vec<u8> {
         let mut chain = Vec::new();
         let mut cur = Some(id);
-        // El límite evita un bucle infinito si el índice estuviera dañado.
+        // The limit avoids an infinite loop if the index were damaged.
         while let Some(c) = cur.filter(|_| chain.len() < 4096) {
             chain.push(c);
             cur = self.parent(c);
@@ -702,12 +702,12 @@ impl Index {
         out
     }
 
-    /// Ruta legible; los sustitutos sueltos se muestran como `�`.
+    /// Readable path; unpaired surrogates are shown as `�`.
     pub fn path(&self, id: u32) -> String {
         String::from_utf8_lossy(&self.path_wtf8(id)).into_owned()
     }
 
-    /// Ruta exacta, apta para abrir el archivo.
+    /// Exact path, suitable for opening the file.
     pub fn path_buf(&self, id: u32) -> PathBuf {
         #[cfg(windows)]
         {
@@ -718,7 +718,7 @@ impl Index {
         self.path(id).into()
     }
 
-    /// Memoria ocupada por las columnas.
+    /// Memory used by the columns.
     pub fn heap_bytes(&self) -> usize {
         4 * (self.off.capacity()
             + self.alt_ids.capacity()
@@ -732,7 +732,7 @@ impl Index {
             + self.pool.capacity()
             + self.alt.capacity()
             + self.flags.capacity()
-            // Clave, valor y byte de control de cada hueco de la tabla.
+            // Key, value and control byte of each slot in the table.
             + 9 * self.next_link.capacity()
     }
 
@@ -740,8 +740,8 @@ impl Index {
         self.pool.len()
     }
 
-    /// Marca como borrada toda entrada cuya cadena de carpetas no llega a la
-    /// entrada `root`. Devuelve cuántas quedan excluidas.
+    /// Marks as deleted every entry whose chain of folders does not reach the `root`
+    /// entry. Returns how many are left out.
     pub(crate) fn drop_unreachable(&mut self, root: u32) -> usize {
         const UNKNOWN: u8 = 0;
         const VISITING: u8 = 1;
@@ -814,7 +814,7 @@ mod tests {
     }
 
     #[test]
-    fn conserva_nombres_y_rutas_entre_segmentos() {
+    fn keeps_names_and_paths_across_segments() {
         let mut a = Segment::default();
         a.push(b"", meta(5, NONE, flags::DIR));
         a.push("Año Nuevo".as_bytes(), meta(30, 5, flags::DIR));
@@ -834,7 +834,7 @@ mod tests {
     }
 
     #[test]
-    fn descarta_huerfanos_y_ciclos() {
+    fn discards_orphans_and_cycles() {
         let mut s = Segment::default();
         for (r, p, n) in [
             (0, NONE, ""),
@@ -853,16 +853,16 @@ mod tests {
     }
 
     #[test]
-    fn aplica_cambios_en_vivo() {
+    fn applies_live_changes() {
         let mut s = Segment::default();
         s.push(b"", meta(5, NONE, flags::DIR));
         s.push(b"Vieja", meta(30, 5, flags::DIR));
         s.push(b"a.txt", meta(31, 30, 0));
         let mut ix = Index::from_segments("C:\\", vec![s]).unwrap();
 
-        // Crear, con un número de registro mayor que los conocidos.
+        // Create, with a record number higher than the known ones.
         assert_eq!(ix.sync(90, Some(&state(0, &[(30, "Ñu.TXT")]))), Ok(false));
-        // Renombrar la carpeta mueve también su contenido.
+        // Renaming the folder also moves its contents.
         assert_eq!(
             ix.sync(30, Some(&state(flags::DIR, &[(5, "Nueva")]))),
             Ok(true)
@@ -871,7 +871,7 @@ mod tests {
             paths(&ix),
             ["C:\\", "C:\\Nueva", "C:\\Nueva\\a.txt", "C:\\Nueva\\Ñu.TXT"]
         );
-        // Añadir un enlace físico y repetir: la segunda vez no cambia nada.
+        // Add a hard link and repeat: the second time nothing changes.
         let two = state(0, &[(30, "a.txt"), (5, "b.txt")]);
         for _ in 0..2 {
             ix.sync(31, Some(&two)).unwrap();
@@ -880,7 +880,7 @@ mod tests {
         let n = ix.len();
         ix.sync(31, Some(&two)).unwrap();
         assert_eq!((ix.len(), ix.size(ix.first(31).unwrap())), (n, 9));
-        // Quitar uno de los enlaces y borrar un archivo.
+        // Remove one of the links and delete a file.
         ix.sync(31, Some(&state(0, &[(5, "b.txt")]))).unwrap();
         ix.sync(90, None).unwrap();
         ix.sync(12_345, None).unwrap();
@@ -894,7 +894,7 @@ mod tests {
     }
 
     #[test]
-    fn tamanos() {
+    fn sizes_round_trip() {
         for s in [0, 1, (1 << 31) - 1, 1 << 31, 1 << 40] {
             assert_eq!(unpack_size(pack_size(s)), s);
         }

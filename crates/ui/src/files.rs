@@ -1,4 +1,4 @@
-//! Archivos y carpetas tal como se muestran en la lista.
+//! Files and folders as they are shown in the list.
 
 pub use buscador_core::kinds::Kind;
 use buscador_core::protocol::Item;
@@ -16,12 +16,12 @@ pub struct Entry {
     pub name: String,
     pub path: PathBuf,
     pub kind: Kind,
-    /// Carpeta personal, que lleva un dibujo propio.
+    /// Personal folder, which has a drawing of its own.
     pub known: Option<Known>,
     pub size: Option<u64>,
-    /// Segundos desde 1970; cero si no se sabe.
+    /// Seconds since 1970; zero if unknown.
     pub modified: u32,
-    /// Trozo del texto del archivo, si se ha encontrado por lo que dice.
+    /// Piece of the file's text, if it was found by what it says.
     pub fragment: Option<String>,
 }
 
@@ -38,7 +38,7 @@ impl Entry {
         }
     }
 
-    /// Archivo encontrado por su contenido.
+    /// A file found by its content.
     pub fn inside(path: PathBuf, size: u64, modified: u32, fragment: String) -> Self {
         let name = path.file_name().unwrap_or(path.as_os_str());
         let name = name.to_string_lossy().into_owned();
@@ -51,7 +51,7 @@ impl Entry {
         }
     }
 
-    /// Aplicación instalada; `path` es lo que Windows necesita para abrirla.
+    /// An installed application; `path` is what Windows needs to open it.
     pub fn app(name: String, path: PathBuf) -> Self {
         Entry {
             kind: Kind::App,
@@ -59,7 +59,7 @@ impl Entry {
         }
     }
 
-    /// Lee del disco un archivo o carpeta; `None` si ya no existe.
+    /// Reads a file or folder from disk; `None` if it no longer exists.
     pub fn from_path(path: &Path) -> Option<Self> {
         let m = std::fs::metadata(path).ok()?;
         let name = path.file_name()?.to_string_lossy().into_owned();
@@ -94,7 +94,7 @@ impl Entry {
         }
     }
 
-    /// Está en el disco: no es una aplicación del menú Inicio ni un ajuste.
+    /// It is on disk: it is not a Start menu application or a setting.
     pub fn is_file(&self) -> bool {
         self.path.is_absolute()
     }
@@ -103,19 +103,19 @@ impl Entry {
         matches!(self.kind, Kind::Folder | Kind::Drive)
     }
 
-    /// Extensión en mayúsculas para el dibujo del icono, si es corta.
+    /// Extension in upper case for the icon drawing, if it is short.
     pub fn badge(&self) -> Option<String> {
         let ext = self.path.extension()?.to_str()?;
         (ext.chars().count() <= 4).then(|| ext.to_uppercase())
     }
 
-    /// Los programas llevan su propio icono.
+    /// Programs have their own icon.
     pub fn own_icon(&self) -> bool {
         self.kind == Kind::App
     }
 }
 
-/// Como el Explorador, no muestra la extensión de los accesos directos.
+/// Like Explorer, it does not show the extension of shortcuts.
 fn display_name(name: String) -> String {
     match name.len().checked_sub(4) {
         Some(n) if n > 0 && name.is_char_boundary(n) && name[n..].eq_ignore_ascii_case(".lnk") => {
@@ -125,13 +125,13 @@ fn display_name(name: String) -> String {
     }
 }
 
-/// Contenido de una carpeta, con los permisos de quien usa el programa. Las
-/// carpetas van primero, y no se muestra lo oculto.
+/// Contents of a folder, with the permissions of whoever uses the program.
+/// Folders go first, and hidden items are not shown.
 pub fn list(dir: &Path) -> io::Result<Vec<Entry>> {
     const HIDDEN_OR_SYSTEM: u32 = 2 | 4;
     let mut out = Vec::new();
     for e in std::fs::read_dir(dir)?.flatten() {
-        // Windows ya da estos datos al recorrer la carpeta: no abre el archivo.
+        // Windows already gives this data when walking the folder: no file is opened.
         let Ok(m) = e.metadata() else { continue };
         if m.file_attributes() & HIDDEN_OR_SYSTEM != 0 {
             continue;
@@ -165,7 +165,7 @@ fn unix(filetime: u64) -> u32 {
     u32::try_from(s).unwrap_or(0)
 }
 
-/// Orden del Explorador: «foto 2» va antes que «foto 10».
+/// Explorer's order: "photo 2" goes before "photo 10".
 fn natural(a: &str, b: &str) -> Ordering {
     let (a, b) = (text::fold_str(a), text::fold_str(b));
     let (mut x, mut y) = (&a[..], &b[..]);
@@ -175,7 +175,7 @@ fn natural(a: &str, b: &str) -> Ordering {
         };
         if p.is_ascii_digit() && q.is_ascii_digit() {
             let (n, m) = (number(&mut x), number(&mut y));
-            // Sin ceros a la izquierda, el más largo es el mayor.
+            // Without leading zeros, the longest one is the largest.
             match n.len().cmp(&m.len()).then_with(|| n.cmp(m)) {
                 Ordering::Equal => continue,
                 other => return other,
@@ -196,15 +196,15 @@ fn number<'a>(s: &mut &'a [u8]) -> &'a [u8] {
     &digits[zeros..]
 }
 
-/// Carpeta que contiene `path`, abreviada respecto a la personal:
-/// «Documentos › Trabajo».
+/// Folder that contains `path`, shortened relative to the personal one:
+/// "Documents › Work".
 pub fn location(path: &Path, home: Option<&Path>) -> String {
     let Some(parent) = path.parent() else {
         return String::new();
     };
     let inside = home.and_then(|h| parent.strip_prefix(h).ok());
     let shown = match (inside, home) {
-        // La propia carpeta personal se muestra con su nombre.
+        // The personal folder itself is shown by its name.
         (Some(p), Some(h)) if p.as_os_str().is_empty() => h.file_name().map_or(h, Path::new),
         (Some(p), _) => p,
         _ => parent,
@@ -222,7 +222,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ordena_y_clasifica() {
+    fn sorts_and_classifies() {
         let mut v = ["foto 10", "Foto 2", "árbol", "foto 02b", "zeta", "foto"];
         v.sort_by(|a, b| natural(a, b));
         assert_eq!(
@@ -236,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn abrevia_la_ubicacion() {
+    fn shortens_the_location() {
         let home = Path::new(r"C:\Users\ana");
         let show = |p: &str| location(Path::new(p), Some(home));
         assert_eq!(show(r"C:\Users\ana\Docs\Casa\a.txt"), "Docs › Casa");
@@ -247,8 +247,8 @@ mod tests {
     }
 
     #[test]
-    fn lista_una_carpeta() {
-        let dir = std::env::temp_dir().join(format!("buscador-lista-{}", std::process::id()));
+    fn lists_a_folder() {
+        let dir = std::env::temp_dir().join(format!("buscador-list-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("zeta")).unwrap();
         std::fs::write(dir.join("a.txt"), "hola").unwrap();
         let v = list(&dir).unwrap();

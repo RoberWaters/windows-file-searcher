@@ -1,8 +1,8 @@
-//! Qué entradas puede ver un usuario.
+//! Which entries a user can see.
 //!
-//! Una entrada es visible si el usuario puede listar todas las carpetas que
-//! llevan hasta ella: justo lo que vería navegando con el Explorador. Ante
-//! cualquier duda (carpeta desconocida, cadena rota) no se muestra.
+//! An entry is visible if the user can list every folder leading to it: exactly
+//! what they would see browsing with Explorer. When in doubt (unknown folder,
+//! broken chain) it is not shown.
 
 use crate::index::{Index, NONE};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -11,24 +11,24 @@ const UNKNOWN: u8 = 0;
 const ALLOWED: u8 = 1;
 const DENIED: u8 = 2;
 
-/// Veredictos ya calculados, por número de registro de carpeta. Se comparte
-/// entre hilos: dos que calculen lo mismo llegan al mismo resultado.
+/// Verdicts already computed, by folder record number. Shared between threads:
+/// two that compute the same one reach the same result.
 #[derive(Default)]
 pub struct Verdicts(Vec<AtomicU8>);
 
 impl Verdicts {
-    /// Olvida todo. Hay que llamarlo cuando cambia alguna carpeta.
+    /// Forgets everything. Must be called when any folder changes.
     pub fn reset(&mut self, ix: &Index) {
         self.0.clear();
         self.0.resize_with(ix.record_limit(), AtomicU8::default);
     }
 
-    /// `granted` indica si el usuario puede listar las carpetas con ese
-    /// identificador de seguridad.
+    /// `granted` tells whether the user can list the folders with that security
+    /// identifier.
     pub fn visible(&self, ix: &Index, id: u32, granted: impl Fn(u32) -> bool) -> bool {
         let mut record = ix.parent_record(id);
         if record == NONE {
-            // Solo la raíz carece de carpeta contenedora.
+            // Only the root has no containing folder.
             return ix.is_dir(id);
         }
         if let Some(v) = self.known(record) {
@@ -73,7 +73,7 @@ mod tests {
     use super::*;
     use crate::index::{FileState, Meta, Segment, flags::DIR};
 
-    /// raíz(1) ├ publica(1) ┬ dentro.txt
+    /// root(1) ├ publica(1) ┬ dentro.txt
     ///         │            └ cerrada(2) ─ abierta(1) ─ secreto.txt
     ///         └ suelto.txt
     fn tree() -> Index {
@@ -104,7 +104,7 @@ mod tests {
     fn seen(ix: &Index, granted: &[u32]) -> Vec<String> {
         let mut v = Verdicts::default();
         v.reset(ix);
-        // La segunda vuelta usa los veredictos guardados.
+        // The second pass uses the stored verdicts.
         let pass = |v: &Verdicts| -> Vec<String> {
             (0..ix.len() as u32)
                 .filter(|i| !ix.is_deleted(*i) && v.visible(ix, *i, |s| granted.contains(&s)))
@@ -117,11 +117,11 @@ mod tests {
     }
 
     #[test]
-    fn exige_permiso_en_toda_la_cadena() {
+    fn requires_permission_along_the_whole_chain() {
         let ix = tree();
         assert_eq!(seen(&ix, &[1, 2]).len(), 7);
-        // La carpeta cerrada se ve, pero no lo que contiene, aunque una
-        // subcarpeta suya sí tenga permisos abiertos.
+        // The closed folder is visible, but not what it contains, even though one of
+        // its subfolders does have open permissions.
         assert_eq!(
             seen(&ix, &[1]),
             ["", "publica", "dentro.txt", "cerrada", "suelto.txt"]
@@ -130,11 +130,11 @@ mod tests {
     }
 
     #[test]
-    fn oculta_lo_que_queda_sin_carpeta() {
+    fn hides_what_is_left_without_a_folder() {
         let mut ix = tree();
         ix.sync(1, None).unwrap();
         assert_eq!(seen(&ix, &[1, 2]), ["", "suelto.txt"]);
-        // Un archivo no puede hacer de carpeta de otro.
+        // A file cannot act as another's folder.
         ix.sync(
             1,
             Some(&FileState {

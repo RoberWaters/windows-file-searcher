@@ -1,0 +1,4 @@
+# The programs have the C libraries built in: a freshly installed Windows does not
+# always have them.
+[target.'cfg(windows)']
+rustflags = ["-C", "target-feature=+crt-static"]

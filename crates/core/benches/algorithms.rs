@@ -1,11 +1,12 @@
-//! Comparación de algoritmos sobre un millón de nombres sintéticos:
+//! Comparison of algorithms over a million synthetic names:
 //!
-//! - escaneo: recorrido paralelo del bloque de nombres con `memmem`;
-//! - trigramas: índice invertido con listas comprimidas, y verificación;
-//! - fst: autómata de subcadena sobre el conjunto de nombres únicos;
-//! - motor: la búsqueda completa, que además clasifica y elige los mejores.
+//! - scan: parallel pass over the name block with `memmem`;
+//! - trigrams: inverted index with compressed lists, plus verification;
+//! - fst: substring automaton over the set of unique names;
+//! - engine: the full search, which also classifies and picks the best ones.
 //!
-//! Los tres primeros solo cuentan, así que son comparables entre sí, y deben encontrar el mismo número de nombres; se comprueba al empezar.
+//! The first three only count, so they are comparable with each other, and must
+//! find the same number of names; this is checked at startup.
 
 use buscador_core::{Cancel, Index, Query, search, synthetic};
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
@@ -27,7 +28,7 @@ fn put_varint(mut v: u32, out: &mut Vec<u8>) {
     out.push(v as u8);
 }
 
-/// Listas de entradas por trigrama, con diferencias en longitud variable.
+/// Entry lists per trigram, with variable-length deltas.
 struct Trigrams {
     keys: Vec<u32>,
     starts: Vec<u32>,
@@ -97,7 +98,7 @@ impl Trigrams {
             .collect()
     }
 
-    /// `None` si la consulta es demasiado corta para tener trigramas.
+    /// `None` if the query is too short to have trigrams.
     fn count(&self, ix: &Index, q: &[u8]) -> Option<usize> {
         let mut lists = Vec::new();
         for w in q.windows(3) {
@@ -110,7 +111,7 @@ impl Trigrams {
         lists.dedup();
         let mut lists = lists.into_iter();
         let mut ids = self.list(lists.next()?);
-        // Cruzar más listas cuesta más que verificar pocos candidatos.
+        // Intersecting more lists costs more than verifying a few candidates.
         for k in lists.take(2) {
             if ids.len() < 2_000 {
                 break;
@@ -134,7 +135,7 @@ impl Trigrams {
     }
 }
 
-/// Autómata KMP que acepta cualquier clave que contenga la consulta.
+/// KMP automaton that accepts any key containing the query.
 struct Contains(Vec<[u16; 256]>);
 
 impl Contains {
@@ -165,7 +166,7 @@ impl Automaton for Contains {
     }
 }
 
-/// Nombre único → número de entradas que lo llevan.
+/// Unique name → number of entries that have it.
 fn build_fst(ix: &Index) -> Map<Vec<u8>> {
     let mut ids: Vec<u32> = (0..ix.len() as u32).collect();
     ids.par_sort_unstable_by(|a, b| ix.folded(*a).cmp(ix.folded(*b)));
@@ -185,8 +186,8 @@ fn fst_count(m: &Map<Vec<u8>>, q: &[u8]) -> usize {
     n
 }
 
-/// Escaneo sin puntuar, para comparar en igualdad con los trigramas: salta de
-/// coincidencia en coincidencia por bloques de nombres separados por ceros.
+/// Scan without scoring, to compare on equal terms with the trigrams: jumps from
+/// match to match through blocks of zero-separated names.
 fn scan_count(blocks: &[Vec<u8>], q: &[u8]) -> usize {
     let f = Finder::new(q);
     blocks
@@ -225,7 +226,7 @@ fn bench(c: &mut Criterion) {
     let t_fst = t.elapsed();
     let mb = |b: usize| b as f64 / 1e6;
     println!(
-        "memoria: índice {:.1} MB | trigramas +{:.1} MB ({t_tri:.1?}) | fst +{:.1} MB ({t_fst:.1?})",
+        "memory: index {:.1} MB | trigrams +{:.1} MB ({t_tri:.1?}) | fst +{:.1} MB ({t_fst:.1?})",
         mb(ix.heap_bytes()),
         mb(grams.bytes()),
         mb(map.as_fst().size())
@@ -239,28 +240,28 @@ fn bench(c: &mut Criterion) {
         assert_eq!(fst_count(&map, q.as_bytes()), n);
         assert_eq!(scan_count(&blocks, q.as_bytes()), n);
         assert!(grams.count(&ix, q.as_bytes()).is_none_or(|g| g == n));
-        println!("«{q}»: {n} coincidencias");
+        println!("\"{q}\": {n} matches");
     }
 
     let cancel = Cancel::default();
-    let mut g = c.benchmark_group("busqueda");
+    let mut g = c.benchmark_group("search");
     g.sample_size(20)
         .warm_up_time(Duration::from_millis(500))
         .measurement_time(Duration::from_secs(2));
     for q in QUERIES {
-        g.bench_function(BenchmarkId::new("motor", q), |b| {
+        g.bench_function(BenchmarkId::new("engine", q), |b| {
             b.iter(|| search(&ix, &Query::new(q), 100, &cancel, cancel.begin(), &|_| true))
         });
-        g.bench_function(BenchmarkId::new("escaneo", q), |b| {
+        g.bench_function(BenchmarkId::new("scan", q), |b| {
             b.iter(|| scan_count(&blocks, black_box(q.as_bytes())))
         });
         if q.len() >= 3 {
-            g.bench_function(BenchmarkId::new("trigramas", q), |b| {
+            g.bench_function(BenchmarkId::new("trigrams", q), |b| {
                 b.iter(|| grams.count(&ix, black_box(q.as_bytes())))
             });
         }
     }
-    // El FST tarda mucho más: con el mínimo de muestras basta.
+    // The FST takes much longer: the minimum number of samples is enough.
     g.sample_size(10).measurement_time(Duration::from_secs(1));
     for q in QUERIES {
         g.bench_function(BenchmarkId::new("fst", q), |b| {

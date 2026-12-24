@@ -1,23 +1,23 @@
-//! Qué se abre y cuándo, para que lo más usado salga antes.
+//! What is opened and when, so that what is used most comes first.
 //!
-//! Cada apertura suma un punto, y los puntos se reducen a la mitad cada mes. Se
-//! guarda en `%LOCALAPPDATA%\Buscador\uso.txt`, solo para este usuario.
+//! Each opening adds a point, and points are halved every month. It is kept in
+//! `%LOCALAPPDATA%\Buscador\usage.txt`, for this user only.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Segundos en que un punto pierde la mitad de su valor.
+/// Seconds in which a point loses half of its value.
 const HALF_LIFE: f32 = 30.0 * 86_400.0;
-/// Elementos que se recuerdan.
+/// Items that are remembered.
 const MOST: usize = 500;
-/// Ventaja máxima, en clases de coincidencia.
+/// Maximum boost, in match classes.
 const TOP: f32 = 4.0;
 
 #[derive(Clone, Copy)]
 struct Use {
     points: f32,
-    /// Segundos desde 1970 de la última apertura.
+    /// Time of the last opening, in seconds since 1970.
     last: u64,
 }
 
@@ -50,11 +50,11 @@ impl Usage {
         Usage(text.lines().filter_map(line).take(MOST).collect())
     }
 
-    /// Texto que lee [`Usage::parse`], de más a menos usado.
+    /// Text that [`Usage::parse`] reads, from most to least used.
     pub fn text(&self) -> String {
         let mut out = String::new();
         for path in self.paths() {
-            // Un nombre que no es texto válido no se podría volver a leer.
+            // A name that is not valid text could not be read back.
             if let (Some(p), Some(u)) = (path.to_str(), self.0.get(&path)) {
                 out += &format!("{:.3}\t{}\t{p}\n", u.points, u.last);
             }
@@ -77,15 +77,15 @@ impl Usage {
         }
     }
 
-    /// Ventaja en clases de coincidencia: una con la primera apertura, dos con
-    /// tres recientes, tres con siete…
+    /// Boost in match classes: one with the first opening, two with three recent
+    /// ones, three with seven…
     pub fn boost(&self, path: &Path, now: u64) -> f32 {
         self.0
             .get(path)
             .map_or(0.0, |u| (1.0 + u.now(now)).log2().min(TOP))
     }
 
-    /// De más a menos usado.
+    /// From most to least used.
     pub fn paths(&self) -> Vec<PathBuf> {
         let now = now();
         let mut all: Vec<_> = self.0.iter().collect();
@@ -99,7 +99,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pesa_mas_lo_frecuente_y_lo_reciente() {
+    fn the_frequent_and_the_recent_weigh_more() {
         const DAY: u64 = 86_400;
         let start = 1_700_000_000;
         let mut u = Usage::default();
@@ -110,7 +110,7 @@ mod tests {
         u.note(b, start);
         assert!(u.boost(a, start) > 1.9 && (0.9..1.1).contains(&u.boost(b, start)));
         assert_eq!(u.boost(Path::new("x"), start), 0.0);
-        // Medio año después, un uso reciente pesa más que tres antiguos.
+        // Half a year later, one recent use weighs more than three old ones.
         let later = start + 180 * DAY;
         u.note(b, later);
         assert!(u.boost(b, later) > u.boost(a, later));
@@ -120,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn no_crece_sin_limite_ni_falla_con_un_archivo_roto() {
+    fn does_not_grow_without_limit_or_fail_on_a_broken_file() {
         let mut u = Usage::default();
         for i in 0..MOST as u64 + 50 {
             u.note(Path::new(&format!("{i}")), i);
