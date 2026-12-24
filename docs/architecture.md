@@ -86,15 +86,15 @@ It takes about 67 bytes per file: 97 MB for 1.44 million.
 ## Searching
 
 ```mermaid
-flowchart LR
-    key([Key]) --> cancel[Cancel the<br/>previous search]
-    cancel --> direct[Direct pass<br/>memmem, all cores]
-    direct --> enough{20 results<br/>or more?}
-    enough -- yes --> rank[Keep the best]
-    enough -- no --> fuzzy[Fuzzy pass<br/>nucleo]
+flowchart TD
+    key([A key]) --> direct["Direct pass: memmem, on all cores"]
+    direct --> enough{"20 results or more?"}
+    enough -- no --> fuzzy["Fuzzy pass: nucleo"]
+    enough -- yes --> rank([Show the best])
     fuzzy --> rank
-    rank --> show([Results])
 ```
+
+Each key cancels the search of the previous one.
 
 1. **Direct pass.** [`memmem`](https://docs.rs/memchr) compares many bytes at once (SIMD) and
    goes through every name, split between the processor cores with
