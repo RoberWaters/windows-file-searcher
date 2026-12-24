@@ -16,9 +16,10 @@ It does not replace or disable Windows Search: both can live together.
 
 ## Install
 
-It works on Windows 11 and Windows 10 22H2, x64 and ARM64.
-[Build the installer](#build), then run `buscador-setup-x64.exe`. It asks for
-administrator permission once.
+It is made for Windows 11 and Windows 10 22H2. Download `buscador-setup-x64.exe` from the
+[latest release](https://github.com/RoberWaters/windows-file-searcher/releases/latest) and
+run it. It asks for administrator permission once. For ARM64,
+[build the installer](#build).
 
 It adds, and the uninstaller removes:
 
