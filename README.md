@@ -240,7 +240,8 @@ To repeat them: `buscador measure`, `buscador measure-service`,
 
 - Network drives and ReFS are not indexed yet. You can browse their folders.
 - Screen readers cannot read the window yet.
-- It has been tested on Windows 11 x64. Windows 10 and ARM64 are only known to compile.
+- It has been tested on Windows 11 x64. Windows 10 and ARM64 have not been tested yet.
+- The installer is new and has not been tested on many computers yet.
 
 ## Contributing
 
