@@ -17,6 +17,7 @@ path = "src/main.rs"
 buscador-core = { path = "../core" }
 
 [target.'cfg(windows)'.dependencies]
+buscador-content = { path = "../content" }
 buscador-win = { path = "../win" }
 windows-canvas = "0.101"
 windows-core = "0.101"

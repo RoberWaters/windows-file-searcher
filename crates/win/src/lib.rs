@@ -5,6 +5,7 @@
 pub mod calendar;
 pub mod client;
 pub mod desktop;
+pub mod document;
 pub mod drives;
 pub mod event;
 pub mod journal;

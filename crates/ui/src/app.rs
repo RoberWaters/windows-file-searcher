@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 pub const LIMIT: u16 = 100;
 /// Los primeros se muestran por relevancia, sin agrupar por tipo.
 const BEST: usize = 5;
+/// Los encontrados por su contenido que acompañan a los demás.
+const INSIDE: usize = 5;
 
 // Medidas en unidades independientes de la escala.
 pub const WIDTH: f32 = 720.0;
@@ -59,6 +61,16 @@ pub enum Service {
     Offline,
 }
 
+/// Búsqueda dentro de los archivos.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Content {
+    /// No se ha activado.
+    Off,
+    /// Faltan documentos por leer.
+    Reading,
+    Ready,
+}
+
 #[derive(Clone)]
 struct Past {
     place: Option<Entry>,
@@ -83,9 +95,16 @@ pub struct App {
     drives: Vec<Entry>,
     listing: Vec<Entry>,
     results: Vec<Entry>,
+    pub content: Content,
+    /// Archivos encontrados por lo que dicen, y cuántos hay en total.
+    inside: (u32, Vec<Entry>),
+    /// Falta la respuesta de la búsqueda dentro de los archivos.
+    inside_pending: bool,
     /// Última petición. Las respuestas a otras anteriores se descartan.
     id: u32,
     pending: bool,
+    /// Ya han llegado los nombres de la última petición.
+    names_done: bool,
     /// Se pulsó Entrar antes de que llegaran los resultados de lo escrito.
     enter_later: Option<bool>,
     /// Fila que se elegirá al llegar la respuesta, al volver atrás.
@@ -118,8 +137,12 @@ impl App {
             drives: Vec::new(),
             listing: Vec::new(),
             results: Vec::new(),
+            content: Content::Off,
+            inside: (0, Vec::new()),
+            inside_pending: false,
             id: 0,
             pending: false,
+            names_done: false,
             enter_later: None,
             select_later: 0,
             denied: false,
@@ -141,6 +164,7 @@ impl App {
         // Libera las listas largas mientras está oculta.
         self.listing = Vec::new();
         self.results = Vec::new();
+        self.inside = (0, Vec::new());
     }
 
     pub fn set_home(&mut self, favorites: Vec<Entry>, drives: Vec<Entry>) {
@@ -175,9 +199,12 @@ impl App {
         self.id = self.id.wrapping_add(1);
         self.enter_later = None;
         self.pending = false;
+        self.names_done = false;
         self.denied = false;
         self.hover = None;
+        self.inside_pending = false;
         if self.place.is_none() && !self.query().is_empty() {
+            self.inside_pending = self.content != Content::Off;
             // Se conserva la lista anterior hasta que llegue la nueva: sin esto,
             // la ventana parpadearía con cada letra.
             self.pending = true;
@@ -185,17 +212,28 @@ impl App {
             self.scroll = 0.0;
             if self.service == Service::Offline {
                 // Los programas se encuentran aunque el servicio no conteste.
-                self.pending = false;
                 self.rank(&[], 0);
+                self.pending = self.needs_inside();
             }
-            if self.results.is_empty() || !self.pending {
+            if self.results.is_empty() && self.inside.1.is_empty() || !self.pending {
                 self.build();
             }
             return vec![self.ask()];
         }
         self.results.clear();
+        self.inside.1.clear();
         self.build();
         Vec::new()
+    }
+
+    /// Solo se busca dentro de los archivos.
+    fn only_inside(&self) -> bool {
+        !self.parsed().filter().content().is_empty()
+    }
+
+    /// Sin esa respuesta no hay nada que mostrar.
+    fn needs_inside(&self) -> bool {
+        self.inside_pending && self.results.is_empty()
     }
 
     /// Petición de búsqueda actual, también para repetirla tras una desconexión.
@@ -215,10 +253,46 @@ impl App {
         if id != self.id || self.place.is_some() || self.query().is_empty() {
             return Vec::new();
         }
-        self.pending = false;
         self.rank(items, total);
+        self.pending = self.needs_inside();
+        self.names_done = true;
+        if self.pending {
+            return Vec::new();
+        }
         self.build();
         self.arrived()
+    }
+
+    /// Recibe lo encontrado dentro de los archivos. Devuelve `None` si no cambia
+    /// lo que se ve.
+    pub fn set_inside(&mut self, id: u32, total: u32, list: Vec<Entry>) -> Option<Vec<Action>> {
+        if id != self.id || self.place.is_some() || self.query().is_empty() {
+            return None;
+        }
+        let nothing = list.is_empty();
+        self.inside = (total, list);
+        self.inside_pending = false;
+        if self.pending {
+            if !self.names_done && self.service != Service::Offline {
+                // Se mostrará junto con los nombres.
+                return None;
+            }
+            self.pending = false;
+            self.build();
+            return Some(self.arrived());
+        }
+        if nothing {
+            return None;
+        }
+        // Llega más tarde que los nombres: lo elegido no debe moverse.
+        let (path, scroll) = (self.entry().map(|e| e.path.clone()), self.scroll);
+        self.build();
+        let same = |r: &Row| matches!(r, Row::Entry(e) if Some(&e.path) == path.as_ref());
+        if let Some(i) = self.rows.iter().position(same) {
+            self.selected = i;
+            self.scroll = scroll.min(self.max_scroll());
+        }
+        Some(Vec::new())
     }
 
     fn parsed(&self) -> Query {
@@ -301,7 +375,7 @@ impl App {
                 if self.place.is_none() && !self.query().is_empty() {
                     self.rank(&[], 0);
                 }
-                self.pending = false;
+                self.pending = self.place.is_none() && self.needs_inside();
                 self.enter_later = None;
             }
             self.build();
@@ -342,6 +416,20 @@ impl App {
             }
             let (best, rest) = self.results.split_at(self.results.len().min(BEST));
             add(&mut rows, self.lang.best(), best);
+            let only = self.only_inside();
+            if !self.inside_pending {
+                let shown = |e: &&Entry| !best.iter().any(|b| b.path == e.path);
+                let few = if only { usize::MAX } else { INSIDE };
+                let list: Vec<Entry> = self
+                    .inside
+                    .1
+                    .iter()
+                    .filter(shown)
+                    .take(few)
+                    .cloned()
+                    .collect();
+                add(&mut rows, self.lang.inside(), &list);
+            }
             // Los grupos siguen el orden de su mejor resultado.
             let mut groups: Vec<(&'static str, Vec<Entry>)> = Vec::new();
             for e in rest {
@@ -360,6 +448,8 @@ impl App {
                 Service::Indexing if self.results.is_empty() => Some(self.lang.indexing()),
                 _ if self.pending || !rows.is_empty() => None,
                 _ if self.parsed().filter().is_invalid() => Some(self.lang.bad_filter()),
+                _ if only && self.content == Content::Off => Some(self.lang.inside_off()),
+                _ if only && self.content == Content::Reading => Some(self.lang.inside_reading()),
                 _ => Some(self.lang.nothing()),
             };
             rows.extend(note.map(Row::Note));
@@ -370,6 +460,22 @@ impl App {
         self.hover = None;
     }
 
+    /// Resultados que indica el pie de la ventana.
+    pub fn count(&self) -> u32 {
+        if self.place.is_some() || self.inside_pending {
+            return self.total;
+        }
+        if self.results.is_empty() {
+            return self.inside.0;
+        }
+        // Un archivo puede salir por su nombre y por su contenido.
+        let new = |r: &&Row| {
+            matches!(r, Row::Entry(e) if e.fragment.is_some()
+                && !self.results.iter().any(|o| o.path == e.path))
+        };
+        self.total + self.rows.iter().filter(new).count() as u32
+    }
+
     // --- Medidas ---
 
     fn height_of(&self, r: &Row) -> f32 {
@@ -378,6 +484,7 @@ impl App {
             Row::Note(_) => 56.0,
             Row::Sum(_) => 52.0,
             Row::Entry(_) if self.compact() => 34.0,
+            Row::Entry(e) if e.fragment.is_some() => 64.0,
             Row::Entry(_) => 46.0,
         }
     }
@@ -919,6 +1026,76 @@ pub mod tests {
         let n = a.id;
         a.set_results(n, 0, &[]);
         assert_eq!(a.rows, [Row::Note(Lang::Es.bad_filter())]);
+    }
+
+    #[test]
+    fn une_lo_encontrado_dentro_de_los_archivos() {
+        let inside = |p: &str| Entry::inside(p.into(), 5, 0, "…un trozo…".into());
+        let mut a = App::new(Lang::Es);
+        a.content = Content::Reading;
+        let names = |a: &App| -> Vec<String> {
+            let name = |r: &Row| match r {
+                Row::Entry(e) => e.name.clone(),
+                Row::Header(h) => format!("[{h}]"),
+                other => format!("{other:?}"),
+            };
+            a.rows.iter().map(name).collect()
+        };
+        // Primero lo de dentro: no se dibuja hasta que lleguen los nombres.
+        let n = id(&a.insert("contrato"));
+        let found = vec![inside(r"C:\a.txt"), inside(r"C:\piso.pdf")];
+        assert_eq!(a.set_inside(n, 2, found.clone()), None);
+        assert_eq!(a.set_inside(n - 1, 2, found.clone()), None);
+        a.set_results(n, 1, &[item(r"C:\a.txt", 0)]);
+        let expected = [
+            "[Mejores resultados]",
+            "a.txt",
+            "[Dentro de los archivos]",
+            "piso.pdf",
+        ];
+        assert_eq!(names(&a), expected);
+        assert_eq!((a.count(), a.selected), (2, 1));
+
+        // Al revés: lo elegido no cambia de sitio.
+        let n = id(&a.insert("s"));
+        let many: Vec<_> = (0..9).map(|i| item(&format!("C:\\{i}.png"), 0)).collect();
+        a.set_results(n, 9, &many);
+        assert!(!names(&a).contains(&"piso.pdf".into()));
+        for _ in 0..7 {
+            press(&mut a, DOWN);
+        }
+        let chosen = a.entry().unwrap().name.clone();
+        assert_eq!(a.set_inside(n, 2, found.clone()), Some(vec![]));
+        assert_eq!(a.entry().unwrap().name, chosen);
+        assert!(names(&a).contains(&"piso.pdf".into()));
+
+        // Sin nombres se espera, también si ya se pulsó Entrar.
+        press(&mut a, ESCAPE);
+        let n = id(&a.insert("contenido:piso"));
+        assert_eq!(a.set_results(n, 0, &[]), vec![]);
+        assert!(a.waiting());
+        assert_eq!(press(&mut a, ENTER), vec![]);
+        let actions = a.set_inside(n, 2, found.clone()).unwrap();
+        assert_eq!(actions, [Action::Open(r"C:\a.txt".into()), Action::Hide]);
+        assert_eq!(a.count(), 2);
+
+        let n = id(&a.insert("x"));
+        a.set_results(n, 0, &[]);
+        a.set_inside(n, 0, vec![]);
+        assert_eq!(a.rows, [Row::Note(Lang::Es.inside_reading())]);
+
+        // Funciona sin el servicio de nombres.
+        a.set_service(Service::Offline);
+        press(&mut a, ESCAPE);
+        let n = id(&a.insert("piso"));
+        a.set_inside(n, 2, found);
+        assert!(names(&a).contains(&"piso.pdf".into()));
+
+        // Sin activarlo no se espera a nada, y se explica.
+        let mut a = App::new(Lang::Es);
+        let n = id(&a.insert("contenido:piso"));
+        a.set_results(n, 0, &[]);
+        assert_eq!(a.rows, [Row::Note(Lang::Es.inside_off())]);
     }
 
     #[test]

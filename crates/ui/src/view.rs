@@ -523,9 +523,9 @@ impl View {
             _ => {}
         }
         let searching = app.place.is_some() || !app.field.text().trim().is_empty();
-        if searching && app.total > 0 {
+        if searching && app.count() > 0 {
             let r = Rect::new(MARGIN, top, x, top + FOOT);
-            pen.text(&app.lang.total(app.total), Font::Small, r, t.secondary);
+            pen.text(&app.lang.total(app.count()), Font::Small, r, t.secondary);
         }
     }
 }
@@ -616,10 +616,16 @@ fn entry(pen: &Pen, e: &Entry, l: &Line, bitmap: Option<&Bitmap>) -> Result<()> 
             Rect::new(left, y + 5.0, edge, y + 25.0),
             l.main,
         );
+        let mut top = y + 24.0;
+        if let Some(f) = &e.fragment {
+            let r = Rect::new(left, top, edge, top + 17.0);
+            pen.text(f, Font::Small, r, l.main);
+            top += 18.0;
+        }
         pen.text(
             &place,
             Font::Small,
-            Rect::new(left, y + 24.0, edge, y + 41.0),
+            Rect::new(left, top, edge, top + 17.0),
             l.second,
         );
         pen.text(

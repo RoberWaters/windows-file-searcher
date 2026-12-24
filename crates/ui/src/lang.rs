@@ -35,6 +35,9 @@ texts! {
     bad_filter: "Falta algo en el filtro, o no lo entiendo", "That filter is incomplete or not recognised";
     application: "Aplicación", "Application";
     setting: "Configuración", "Settings";
+    inside: "Dentro de los archivos", "Inside Files";
+    inside_off: "Para buscar dentro de los archivos, añade «contenido = sí» a los ajustes", "To search inside files, add “contenido = sí” to the settings file";
+    inside_reading: "Todavía estoy leyendo tus documentos…", "Still reading your documents…";
     offline: "El servicio del Buscador no está en marcha", "The search service isn’t running";
     indexing: "Preparando el índice…", "Building the index…";
     open: "Abrir", "Open";

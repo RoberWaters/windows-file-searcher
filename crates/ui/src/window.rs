@@ -1,6 +1,6 @@
 //! Une la ventana de Windows con el estado, el dibujo y las tareas.
 
-use crate::app::{Action, App, BAR, Service, WIDTH};
+use crate::app::{Action, App, BAR, Content, Service, WIDTH};
 use crate::config::{self, Config};
 use crate::tasks::{News, Tasks};
 use crate::usage::Usage;
@@ -25,6 +25,9 @@ const MARGIN: f32 = 64.0;
 const BLINK: u32 = 530;
 /// Cada cuánto se buscan aplicaciones nuevas, y solo al mostrar la ventana.
 const APPS_EVERY: Duration = Duration::from_secs(120);
+
+/// Carpeta del índice de texto, dentro de la del programa.
+const CONTENT: &str = "contenido";
 
 const WS_POPUP: u32 = 0x8000_0000;
 const WS_EX_TOPMOST: u32 = 0x8;
@@ -76,6 +79,13 @@ pub fn run() -> Result<()> {
         if u.config.win_s {
             let _ = take_win_s(u.handle);
         }
+        if let Some(dir) = config::path(CONTENT) {
+            if u.config.content {
+                u.tasks.keep_reading(dir, u.config.folders.clone());
+            } else {
+                u.tasks.forget_content(dir);
+            }
+        }
         // Se muestra al abrir el programa, para que se vea que está en marcha.
         u.show(true);
     }
@@ -108,11 +118,17 @@ impl Ui {
         let config = config::load();
         // Oculta no gasta nada, y al llamarla debe responder al instante.
         process::set_full_speed(true);
+        let content = config.content.then(|| config::path(CONTENT)).flatten();
+        let mut app = App::new(config.lang);
+        if content.is_some() {
+            app.content = Content::Reading;
+        }
+        let tasks = Tasks::new(handle, config.lang, content)?;
         let mut ui = Ui {
             handle,
             config,
-            app: App::new(config.lang),
-            tasks: Tasks::new(handle, config.lang)?,
+            app,
+            tasks,
             view: View::new(),
             preferences: Preferences::new(),
             stage: Stage::new(handle)?,
@@ -129,7 +145,7 @@ impl Ui {
             micros: 0,
             apps_at: Instant::now(),
         };
-        if config.history {
+        if ui.config.history {
             let text = config::path("uso.txt").and_then(|p| std::fs::read_to_string(p).ok());
             ui.app.usage = Some(Usage::parse(&text.unwrap_or_default()));
         }
@@ -361,7 +377,11 @@ impl Ui {
         let mut hide = false;
         for a in actions {
             match a {
-                Action::Search { id, text } => self.tasks.search(id, text),
+                Action::Search { id, text } => {
+                    let calendar = self.app.calendar;
+                    self.tasks.inside(id, text.clone(), calendar);
+                    self.tasks.search(id, text);
+                }
                 Action::List { id, path } => self.tasks.list(id, path),
                 Action::Open(p) => {
                     allow_foreground();
@@ -404,7 +424,10 @@ impl Ui {
         // Con una respuesta en camino, los iconos se dibujan junto a ella: hacerlo
         // antes la retrasaría un fotograma entero.
         let only_data = |n: &News| matches!(n, News::Icon { .. } | News::Apps(_) | News::Recent(_));
-        let later = self.app.waiting() && all.iter().all(only_data);
+        let waiting = self.app.waiting();
+        let mut changed = all
+            .iter()
+            .any(|n| !matches!(n, News::Inside { .. }) && !(waiting && only_data(n)));
         let mut actions = Vec::new();
         for n in all {
             match n {
@@ -419,6 +442,22 @@ impl Ui {
                         self.app.set_service(Service::Ready);
                     }
                     actions.extend(self.app.set_results(id, total, &items));
+                }
+                News::Inside {
+                    id,
+                    total,
+                    list,
+                    complete,
+                } => {
+                    self.app.content = if complete {
+                        Content::Ready
+                    } else {
+                        Content::Reading
+                    };
+                    if let Some(more) = self.app.set_inside(id, total, list) {
+                        actions.extend(more);
+                        changed = true;
+                    }
                 }
                 News::Indexing(busy) => {
                     // Al volver el servicio, o completarse el índice, se repite
@@ -439,9 +478,8 @@ impl Ui {
                 News::Recent(all) => self.app.catalog.set_recent(all),
             }
         }
-        if later {
-            return;
+        if changed {
+            self.act(actions);
         }
-        self.act(actions);
     }
 }

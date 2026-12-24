@@ -2,6 +2,7 @@
 //!
 //! Sin instalar puede probarse con `consola`, que hace lo mismo en primer plano.
 #![cfg(windows)]
+#![forbid(unsafe_code)]
 
 mod engine;
 mod install;

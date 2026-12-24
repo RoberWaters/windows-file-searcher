@@ -21,6 +21,8 @@ pub struct Entry {
     pub size: Option<u64>,
     /// Segundos desde 1970; cero si no se sabe.
     pub modified: u32,
+    /// Trozo del texto del archivo, si se ha encontrado por lo que dice.
+    pub fragment: Option<String>,
 }
 
 impl Entry {
@@ -32,6 +34,20 @@ impl Entry {
             known,
             size: None,
             modified: 0,
+            fragment: None,
+        }
+    }
+
+    /// Archivo encontrado por su contenido.
+    pub fn inside(path: PathBuf, size: u64, modified: u32, fragment: String) -> Self {
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let name = name.to_string_lossy().into_owned();
+        Entry {
+            kind: Kind::of(&name),
+            size: Some(size),
+            modified,
+            fragment: Some(fragment),
+            ..Entry::folder(name, path, None)
         }
     }
 
@@ -71,6 +87,7 @@ impl Entry {
             kind: if dir { Kind::Folder } else { Kind::of(&name) },
             size: (!dir).then_some(i.size),
             modified: i.mtime,
+            fragment: None,
             known: None,
             name: display_name(name),
             path,
@@ -129,6 +146,7 @@ pub fn list(dir: &Path) -> io::Result<Vec<Entry>> {
             },
             size: (!folder).then(|| m.file_size()),
             modified: unix(m.last_write_time()),
+            fragment: None,
             known: None,
             name: display_name(name),
             path: e.path(),

@@ -81,6 +81,9 @@ pub struct Filter {
     /// Carpetas que deben contener el archivo, a cualquier nivel.
     inside: Vec<Vec<u8>>,
     pattern: Vec<Regex>,
+    /// Lo que debe decir el archivo por dentro. No lo comprueba este índice, que
+    /// solo tiene nombres.
+    content: Vec<String>,
     /// Hay un valor que no se entiende: no coincide nada.
     invalid: bool,
     any: bool,
@@ -100,6 +103,12 @@ impl Filter {
             && self.date.is_none()
             && self.inside.is_empty()
             && self.pattern.is_empty()
+            && self.content.is_empty()
+    }
+
+    /// Textos pedidos con `contenido:`. Cada uno es una palabra o una frase.
+    pub fn content(&self) -> &[String] {
+        &self.content
     }
 
     /// Indica si no filtra nada.
@@ -128,6 +137,8 @@ impl Filter {
                 | b"fecha"
                 | b"date"
                 | b"regex"
+                | b"contenido"
+                | b"content"
         );
         // Mientras se escribe el valor, no filtra todavía.
         if !known || value.is_empty() {
@@ -166,6 +177,10 @@ impl Filter {
             b"fecha" | b"date" => {
                 self.date = dates(&folded, calendar);
                 self.date.is_some()
+            }
+            b"contenido" | b"content" => {
+                self.content.push(value.to_owned());
+                self.content.len() <= REPEATS
             }
             _ => match pattern(value) {
                 Some(r) => {

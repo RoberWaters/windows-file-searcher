@@ -1,5 +1,6 @@
 //! Herramienta de línea de comandos: indexa, busca, verifica y mide.
 #![cfg(windows)]
+#![forbid(unsafe_code)]
 
 mod live;
 mod measure;

@@ -1,6 +1,6 @@
 //! Capturas sin mostrar nada en pantalla, y mediciones de la ventana real.
 
-use crate::app::{App, DOWN, Service, WIDTH};
+use crate::app::{App, Content, DOWN, Service, WIDTH};
 use crate::files::{Entry, Kind};
 use crate::lang::Lang;
 use crate::view::{Look, View};
@@ -177,8 +177,30 @@ fn scenes() -> Vec<(&'static str, App)> {
     if let [crate::app::Action::Search { id, .. }] = &actions[..] {
         programs.set_results(*id, 0, &[]);
     }
+    let mut content = App::new(Lang::Es);
+    content.content = Content::Ready;
+    let actions = content.insert("contrato de alquiler");
+    if let [crate::app::Action::Search { id, .. }] = &actions[..] {
+        let file = |path: &str, text: &str| {
+            let path = Path::new(&*home).join(path);
+            Entry::inside(path, 84_000, now - 86_400 * 5, text.into())
+        };
+        let list = vec![
+            file(
+                r"Documents\Casa\Piso 2024.pdf",
+                "…firman el presente contrato de alquiler de la vivienda situada en la calle Mayor…",
+            ),
+            file(
+                r"Downloads\notas.docx",
+                "Llamar para renovar el contrato de alquiler antes de junio",
+            ),
+        ];
+        content.set_inside(*id, 2, list);
+        content.set_results(*id, 1, &found[2..3]);
+    }
     vec![
         ("inicio", start),
+        ("contenido", content),
         ("programas", programs),
         ("filtro", search("factura tamaño:>1x", &[], 0)),
         ("resultados", search("factura", &found, 1_284)),

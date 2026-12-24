@@ -139,6 +139,18 @@ impl Query {
         &self.filter
     }
 
+    /// Las palabras, normalizadas y en el orden en que se escribieron.
+    pub fn text(&self) -> &str {
+        // Siempre es texto válido: se crea a partir de uno.
+        std::str::from_utf8(&self.full).unwrap_or_default()
+    }
+
+    /// Entradas que cumplen los filtros, sin tener en cuenta las palabras.
+    pub fn filtered(&self, ix: &Index) -> Vec<u32> {
+        let f = self.filter.bind(ix);
+        (0..ix.len() as u32).filter(|id| f.accepts(*id)).collect()
+    }
+
     /// Las mismas palabras, sin filtros.
     pub fn unfiltered(self) -> Self {
         Query {
@@ -264,7 +276,8 @@ pub fn search(
     ticket: u64,
     visible: &(impl Fn(u32) -> bool + Sync),
 ) -> Option<Results> {
-    if q.is_empty() || limit == 0 {
+    // Un nombre no puede cumplir `contenido:`; eso lo busca otro índice.
+    if q.is_empty() || limit == 0 || !q.filter.content().is_empty() {
         return Some(Results::default());
     }
     let floor = AtomicU32::new(0);
