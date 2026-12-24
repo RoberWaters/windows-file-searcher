@@ -213,16 +213,29 @@ files and folders. The goals were set before writing the program.
 | From the key to the results drawn, p50 | 6.7–9.1 ms | |
 | From the key to the results drawn, p99 | 8.8–14.6 ms | 10 ms, **not always met** |
 | Showing the window | 4.7 ms | 50 ms |
+| Installing | 0.5–1.4 s | |
 | First index | 3.2–4.6 s | 15 s |
 | Starting with the saved index | 0.2–0.6 s | |
 | A change appears in the results | 0.26 s | |
 | Memory of the index | 97 MB | 200 MB |
-| Memory of the service and the window | about 200 MB | |
+| Memory of all the processes | 200–240 MB | |
 | Processor use while hidden, service | 0.1–1.6 % of one core | ≈ 0 % |
 | Processor use while hidden, window | 0–0.2 % of one core | ≈ 0 % |
 
 The time to draw the results varies with the load and the battery of the laptop; most of
 the difference between runs is outside the engine.
+
+Compared with the Windows Search index on the same computer, typing the same 30 texts
+letter by letter:
+
+| Time per key | Buscador | Windows Search index |
+|---|---|---|
+| p50 | 3.1 ms | 48.6 ms |
+| p99 | 7.2 ms | 543 ms |
+
+It is a comparison of the engines, asked directly for the best 100 results by name here and
+the best 20 there. It does not include the windows of either program. Windows Search only
+covers the folders it has indexed and also searches properties and contents.
 
 Inside documents, over the personal folders of the same computer:
 
