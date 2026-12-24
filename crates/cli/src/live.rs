@@ -184,7 +184,9 @@ pub fn measure(folder: Option<&Path>, out: &mut Report) -> Res<()> {
     let r = changes(&c, &tag, &dir, out);
     let _ = std::fs::remove_dir_all(&dir);
     r?;
-    until(&c, &tag, |i| i.is_empty())?;
+    // The fuzzy search may find other files with a similar name.
+    let ours = |i: &Item| String::from_utf8_lossy(&i.path).contains(&tag);
+    until(&c, &tag, |i| !i.iter().any(ours))?;
     writeln!(out, "    deleting the folder with its contents: OK")?;
     Ok(())
 }

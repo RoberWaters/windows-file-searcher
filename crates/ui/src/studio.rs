@@ -1,6 +1,6 @@
 //! Captures without showing anything on screen, and measurements of the real window.
 
-use crate::app::{App, Content, DOWN, ENTER, Glance, Service, WIDTH};
+use crate::app::{App, BAR, Content, DOWN, ENTER, Glance, Service, WIDTH};
 use crate::config::Config;
 use crate::files::{Entry, Kind};
 use crate::lang::Lang;
@@ -12,7 +12,7 @@ use buscador_core::index::flags::DIR;
 use buscador_core::protocol::Item;
 use buscador_win::desktop::Key;
 use buscador_win::process;
-use buscador_win::shell::{Known, Pixels};
+use buscador_win::shell::{Known, Shell};
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -27,13 +27,18 @@ const EDGE: f32 = 24.0;
 /// Draws sample scenes into BMP files.
 pub fn pictures(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
+    // Without COM, the PDF reader of Windows hangs when the process ends.
+    let _com = Shell::new()?;
     let device = GpuDevice::new_or_warp()?;
     let size = |v: f32| ((v + 2.0 * EDGE) * SCALE) as u32;
-    let target = device.create_render_target(size(WIDTH), size(App::MAX_HEIGHT))?;
     let mut view = View::new();
     for (name, app, settings) in scenes() {
         // Every scene counts its previews from zero.
         view.device_lost();
+        let height = settings
+            .as_ref()
+            .map_or_else(|| app.height(), |p| BAR + p.height());
+        let target = device.create_render_target(size(WIDTH), size(height))?;
         for dark in [true, false] {
             let look = Look {
                 dark,
@@ -101,6 +106,90 @@ fn bmp(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
     b
 }
 
+/// What the code of the example shows in its preview.
+const CODE: &str = r#"//! Totals of an invoice.
+
+use crate::money::Money;
+
+pub struct Line {
+    pub concept: String,
+    pub amount: u32,
+    pub price: Money,
+}
+
+/// The sum of the lines, before taxes.
+pub fn subtotal(lines: &[Line]) -> Money {
+    lines.iter().map(|l| l.price * l.amount).sum()
+}
+
+pub fn total(lines: &[Line], tax: f64) -> Money {
+    let base = subtotal(lines);
+    base + base * tax
+}
+
+pub fn overdue(due: Date, today: Date) -> bool {
+    today > due
+}
+"#;
+
+/// An invented invoice of one page, to show its preview.
+fn sample_pdf() -> Vec<u8> {
+    let mut page = String::from("0.15 0.35 0.75 rg 50 770 495 4 re f 0.1 g\n");
+    let mut text = |font: &str, size: u32, x: u32, y: u32, t: &str| {
+        let _ = writeln!(page, "BT /{font} {size} Tf {x} {y} Td ({t}) Tj ET");
+    };
+    text("B", 30, 50, 715, "Invoice");
+    text("R", 13, 50, 690, "No. 2026-101    15 January 2026");
+    text("B", 13, 50, 645, "Harbour Design Studio");
+    text("R", 13, 50, 627, "12 Harbour Street, Bristol");
+    text("B", 13, 330, 645, "Bill to");
+    text("R", 13, 330, 627, "Northwind Traders");
+    let rows = [
+        ("Concept", "Hours", "Amount"),
+        ("Brand guidelines", "18", "1,080.00"),
+        ("Website design", "42", "2,520.00"),
+        ("Icon set", "9", "540.00"),
+        ("Photo retouching", "6", "360.00"),
+        ("Print files", "4", "240.00"),
+    ];
+    for (i, (what, hours, amount)) in rows.iter().enumerate() {
+        let font = if i == 0 { "B" } else { "R" };
+        let y = 570 - 32 * i as u32;
+        text(font, 13, 50, y, what);
+        text(font, 13, 330, y, hours);
+        text(font, 13, 465, y, amount);
+    }
+    text("B", 16, 330, 350, "Total");
+    text("B", 16, 455, 350, "4,740.00");
+    text("R", 12, 50, 290, "Payment within 30 days. Thank you!");
+    for i in 0..6 {
+        let _ = writeln!(page, "0.85 g 50 {} 495 1 re f", 558 - 32 * i);
+    }
+    let font = |name: &str| format!("<</Type/Font/Subtype/Type1/BaseFont/{name}>>");
+    let objects = [
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_owned(),
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R\
+         /Resources<</Font<</R 5 0 R/B 6 0 R>>>>>>"
+            .to_owned(),
+        format!("<</Length {}>>stream\n{page}endstream", page.len()),
+        font("Helvetica"),
+        font("Helvetica-Bold"),
+    ];
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut table = String::from("0000000000 65535 f \n");
+    for (i, o) in objects.iter().enumerate() {
+        let _ = writeln!(table, "{:010} 00000 n ", pdf.len());
+        let _ = writeln!(pdf, "{} 0 obj{o}endobj", i + 1);
+    }
+    let (at, n) = (pdf.len(), objects.len() + 1);
+    let _ = write!(
+        pdf,
+        "xref\n0 {n}\n{table}trailer<</Size {n}/Root 1 0 R>>\nstartxref\n{at}\n%%EOF"
+    );
+    pdf.into_bytes()
+}
+
 fn scenes() -> Vec<(&'static str, App, Option<Panel>)> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -115,34 +204,41 @@ fn scenes() -> Vec<(&'static str, App, Option<Panel>)> {
         path: format!(r"{home}\{path}").into_bytes(),
     };
     let found = [
+        item(r"Documents\Work\Invoice January.pdf", false, 184_320, 0),
+        item(r"Documents\Invoices", true, 0, 1),
         item(
-            r"Documents\Trabajo\Factura luz enero.pdf",
-            false,
-            184_320,
-            0,
-        ),
-        item(r"Documents\Facturas", true, 0, 1),
-        item(
-            r"Documents\Trabajo\Clientes\Factura 2024-118.docx",
+            r"Documents\Work\Clients\Invoice 2026-118.docx",
             false,
             48_100,
             6,
         ),
-        item(r"Pictures\factura-escaneada.jpg", false, 3_400_000, 40),
+        item(r"Pictures\invoice-scan.jpg", false, 3_400_000, 40),
         item(
-            r"Documents\Facturas\Facturas resumen.xlsx",
+            r"Documents\Invoices\Invoices summary.xlsx",
             false,
             91_000,
             12,
         ),
-        item(r"Projects\tienda\src\factura.rs", false, 7_300, 3),
-        item(r"Projects\tienda\src\factura_test.rs", false, 2_100, 3),
-        item(r"Downloads\facturas-2023.zip", false, 18_000_000, 300),
-        item(r"Videos\Cómo hacer una factura.mp4", false, 412_000_000, 90),
-        item(r"Music\Factura final.mp3", false, 5_200_000, 700),
+        item(r"Projects\shop\src\invoice.rs", false, 7_300, 3),
+        item(r"Projects\shop\src\invoice_test.rs", false, 2_100, 3),
+        item(r"Downloads\invoices-2025.zip", false, 18_000_000, 300),
+        item(
+            r"Videos\How to write an invoice.mp4",
+            false,
+            412_000_000,
+            90,
+        ),
+        item(r"Music\Final invoice.mp3", false, 5_200_000, 700),
+    ];
+    let photos = [
+        item(r"Pictures\Lisbon\Tram 28.jpg", false, 6_100_000, 2),
+        item(r"Pictures\Lisbon\Belém tower.jpg", false, 5_400_000, 2),
+        item(r"Pictures\Lisbon\Alfama at night.png", false, 9_800_000, 3),
+        item(r"Pictures\Wallpapers\Dunes.jpg", false, 3_200_000, 19),
+        item(r"Pictures\invoice-scan.jpg", false, 3_400_000, 40),
     ];
     let search = |text: &str, items: &[Item], total| {
-        let mut a = App::new(Lang::Es);
+        let mut a = App::new(Lang::En);
         let actions = a.insert(text);
         if let [crate::app::Action::Search { id, .. }] = &actions[..] {
             a.set_results(*id, total, items);
@@ -150,24 +246,24 @@ fn scenes() -> Vec<(&'static str, App, Option<Panel>)> {
         a
     };
     let folder = |n: &str, k| Entry::folder(n.into(), Path::new(r"C:\").join(n), k);
-    let mut start = App::new(Lang::Es);
+    let mut start = App::new(Lang::En);
     start.set_home(
         vec![
-            folder("Inicio", Some(Known::Home)),
-            folder("Escritorio", Some(Known::Desktop)),
-            folder("Descargas", Some(Known::Downloads)),
-            folder("Documentos", Some(Known::Documents)),
-            folder("Imágenes", Some(Known::Pictures)),
-            folder("Música", Some(Known::Music)),
-            folder("Vídeos", Some(Known::Videos)),
-            folder("proyectos", None),
+            folder("Home", Some(Known::Home)),
+            folder("Desktop", Some(Known::Desktop)),
+            folder("Downloads", Some(Known::Downloads)),
+            folder("Documents", Some(Known::Documents)),
+            folder("Pictures", Some(Known::Pictures)),
+            folder("Music", Some(Known::Music)),
+            folder("Videos", Some(Known::Videos)),
+            folder("Projects", None),
         ],
         vec![Entry {
             kind: Kind::Drive,
-            ..folder("Disco (C:)", None)
+            ..folder("Windows (C:)", None)
         }],
     );
-    let mut inside = search("facturas", &found[1..2], 1);
+    let mut inside = search("invoices", &found[1..2], 1);
     let actions = inside.key(Key {
         code: ENTER,
         ..Key::default()
@@ -180,20 +276,20 @@ fn scenes() -> Vec<(&'static str, App, Option<Panel>)> {
         code: DOWN,
         ..Key::default()
     });
-    let mut offline = search("informe", &[], 0);
+    let mut offline = search("report", &[], 0);
     offline.set_service(Service::Offline);
-    let mut programs = App::new(Lang::Es);
+    let mut programs = App::new(Lang::En);
     let app = |n: &str| Entry::app(n.into(), format!(r"shell:AppsFolder\{n}").into());
     programs
         .catalog
-        .set_apps(vec![app("Paint"), app("Panel de control")]);
-    let actions = programs.insert("pan");
+        .set_apps(vec![app("Paint"), app("Snipping Tool")]);
+    let actions = programs.insert("pai");
     if let [crate::app::Action::Search { id, .. }] = &actions[..] {
         programs.set_results(*id, 0, &[]);
     }
-    let mut content = App::new(Lang::Es);
+    let mut content = App::new(Lang::En);
     content.content = Content::Ready;
-    let actions = content.insert("contrato de alquiler");
+    let actions = content.insert("rental contract");
     if let [crate::app::Action::Search { id, .. }] = &actions[..] {
         let file = |path: &str, text: &str| {
             let path = Path::new(&*home).join(path);
@@ -201,65 +297,65 @@ fn scenes() -> Vec<(&'static str, App, Option<Panel>)> {
         };
         let list = vec![
             file(
-                r"Documents\Casa\Piso 2024.pdf",
-                "…firman el presente contrato de alquiler de la vivienda situada en la calle Mayor…",
+                r"Documents\Home\Flat 2026.pdf",
+                "…sign this rental contract for the flat at 12 Harbour Street, starting on 1 March…",
             ),
             file(
-                r"Downloads\notas.docx",
-                "Llamar para renovar el contrato de alquiler antes de junio",
+                r"Downloads\Notes.docx",
+                "Call to renew the rental contract before June",
             ),
         ];
         content.set_inside(*id, 2, list);
-        content.set_results(*id, 1, &found[2..3]);
+        let named = item(r"Documents\Home\Rental contract.docx", false, 52_000, 5);
+        content.set_results(*id, 1, &[named]);
     }
     let preview = |row, glance| {
-        let mut a = search("factura", &found, 1_284);
+        let mut a = search("invoice", &found, 1_284);
         if let [crate::app::Action::Preview { id, .. }] = &a.click(row)[..] {
             a.set_preview(*id, glance);
         }
         a
     };
-    let text = "// Totals of an invoice.\npub fn total(lines: &[Line]) -> Money {\n    \
-                lines.iter().map(|l| l.price * l.amount).sum()\n}\n\n"
-        .repeat(12);
-    let page = Pixels {
-        width: 400,
-        height: 560,
-        data: [245, 245, 245, 255].repeat(400 * 560),
-    };
+    let page = buscador_win::preview::pdf_page(&sample_pdf(), 0, 780)
+        .map(|(page, _)| Glance::Picture(page, 3))
+        .unwrap_or(Glance::Nothing);
     let config = Config {
         content: true,
-        folders: vec![r"D:\Universidad".into()],
-        language: Some(Lang::Es),
+        folders: vec![r"D:\University".into()],
+        language: Some(Lang::En),
         ..Config::default()
     };
     let mut lower = Panel::new(config.clone(), true);
     lower.scroll_by(f32::MAX);
     let mut all: Vec<_> = vec![
         ("home", start),
-        ("preview-text", preview(7, Glance::Text(text))),
-        ("preview-pdf", preview(1, Glance::Picture(page, 12))),
+        ("preview-text", preview(7, Glance::Text(CODE.into()))),
+        ("preview-pdf", preview(1, page)),
         ("preview-none", preview(2, Glance::Nothing)),
         ("content", content),
         ("programs", programs),
-        ("filter", search("factura tamaño:>1x", &[], 0)),
-        ("results", search("factura", &found, 1_284)),
+        ("filter-error", search("invoice size:>1x", &[], 0)),
+        (
+            "filters",
+            search("type:image size:>3mb in:pictures", &photos, 5),
+        ),
+        ("results", search("invoice", &found, 1_284)),
         ("folder", inside),
-        ("calculator", search("(1250+380)*1,16", &[], 0)),
+        ("calculator", search("(1250+380)*1.16", &[], 0)),
         ("no-service", offline),
         ("empty", search("zzzzqqq", &[], 0)),
     ]
     .into_iter()
     .map(|(n, a)| (n, a, None))
     .collect();
-    let english = Config {
-        language: Some(Lang::En),
+    let spanish = Config {
+        language: Some(Lang::Es),
         ..Config::default()
     };
     let panel = |c| Some(Panel::new(c, true));
-    all.push(("settings", App::new(Lang::Es), panel(config)));
-    all.push(("settings-end", App::new(Lang::Es), Some(lower)));
-    all.push(("settings-en", App::new(Lang::En), panel(english)));
+    all.push(("settings", App::new(Lang::En), panel(config)));
+    all.push(("settings-end", App::new(Lang::En), Some(lower)));
+    all.push(("settings-es", App::new(Lang::Es), panel(spanish)));
     all
 }
 

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 400" width="760" height="400" role="img" aria-label="Search time according to the number of files" font-family="-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+<rect width="760" height="400" rx="12" fill="#ffffff"/>
+<text x="28.0" y="38.0" font-size="17" font-weight="600" text-anchor="start" fill="#191919">Search time as the number of files grows</text>
+<text x="28.0" y="60.0" font-size="13" font-weight="400" text-anchor="start" fill="#666666">Milliseconds per key, in the engine</text>
+<line x1="62.0" y1="346.0" x2="612.0" y2="346.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="52.0" y="350.0" font-size="12" font-weight="400" text-anchor="end" fill="#666666">0</text>
+<text x="52.0" y="264.0" font-size="12" font-weight="400" text-anchor="end" fill="#666666">10</text>
+<line x1="62.0" y1="174.0" x2="612.0" y2="174.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="52.0" y="178.0" font-size="12" font-weight="400" text-anchor="end" fill="#666666">20</text>
+<line x1="62.0" y1="88.0" x2="612.0" y2="88.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="52.0" y="92.0" font-size="12" font-weight="400" text-anchor="end" fill="#666666">30</text>
+<text x="62.0" y="368.0" font-size="12" font-weight="400" text-anchor="middle" fill="#666666">0</text>
+<text x="199.5" y="368.0" font-size="12" font-weight="400" text-anchor="middle" fill="#666666">1 M</text>
+<text x="337.0" y="368.0" font-size="12" font-weight="400" text-anchor="middle" fill="#666666">2 M</text>
+<text x="474.5" y="368.0" font-size="12" font-weight="400" text-anchor="middle" fill="#666666">3 M</text>
+<text x="612.0" y="368.0" font-size="12" font-weight="400" text-anchor="middle" fill="#666666">4 M</text>
+<text x="337.0" y="388.0" font-size="12" font-weight="400" text-anchor="middle" fill="#666666">Files and folders</text>
+<line x1="62.0" y1="260.0" x2="612.0" y2="260.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="624.0" y="264.0" font-size="13" font-weight="400" text-anchor="start" fill="#666666">Goal: 10 ms</text>
+<polyline points="75.8,335.6 96.4,329.6 130.8,320.0 199.5,286.6 337.0,225.3 612.0,104.8" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="75.8" cy="335.6" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="96.4" cy="329.6" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="130.8" cy="320.0" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="199.5" cy="286.6" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="337.0" cy="225.3" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="612.0" cy="104.8" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="624.0" y="108.8" font-size="13" font-weight="600" text-anchor="start" fill="#191919">Slowest 1 %: 28.1 ms</text>
+<polyline points="75.8,342.6 96.4,341.0 130.8,338.1 199.5,329.7 337.0,312.7 612.0,281.7" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="75.8" cy="342.6" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="96.4" cy="341.0" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="130.8" cy="338.1" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="199.5" cy="329.7" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="337.0" cy="312.7" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="612.0" cy="281.7" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="624.0" y="285.7" font-size="13" font-weight="600" text-anchor="start" fill="#191919">Typical: 7.5 ms</text>
+</svg>

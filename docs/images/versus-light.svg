@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 246" width="760" height="246" role="img" aria-label="Time per key of Buscador and of the Windows Search index" font-family="-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+<rect width="760" height="246" rx="12" fill="#ffffff"/>
+<text x="28.0" y="38.0" font-size="17" font-weight="600" text-anchor="start" fill="#191919">Time to search after each key</text>
+<text x="28.0" y="60.0" font-size="13" font-weight="400" text-anchor="start" fill="#666666">Shorter is better. Each panel has its own scale.</text>
+<text x="28.0" y="100.0" font-size="13" font-weight="600" text-anchor="start" fill="#191919">Typical key (p50)</text>
+<text x="28.0" y="128.0" font-size="13" font-weight="400" text-anchor="start" fill="#666666">Buscador</text>
+<path fill="#257de0" d="M28.0 137h20.7q4 0 4 4v14q0 4 -4 4h-20.7z"/>
+<text x="61.7" y="153.0" font-size="14" font-weight="600" text-anchor="start" fill="#191919">3.0 ms</text>
+<text x="28.0" y="190.0" font-size="13" font-weight="400" text-anchor="start" fill="#666666">Windows Search index</text>
+<path fill="#b4b4b4" d="M28.0 199h248.0q4 0 4 4v14q0 4 -4 4h-248.0z"/>
+<text x="289.0" y="215.0" font-size="14" font-weight="600" text-anchor="start" fill="#191919">30.6 ms</text>
+<text x="396.0" y="100.0" font-size="13" font-weight="600" text-anchor="start" fill="#191919">Slowest 1 % (p99)</text>
+<text x="396.0" y="128.0" font-size="13" font-weight="400" text-anchor="start" fill="#666666">Buscador</text>
+<path fill="#257de0" d="M396.0 137h0.0q3.8983425414364645 0 3.8983425414364645 3.8983425414364645v14.20331491712707q0 3.8983425414364645 -3.8983425414364645 3.8983425414364645h-0.0z"/>
+<text x="408.9" y="153.0" font-size="14" font-weight="600" text-anchor="start" fill="#191919">8.4 ms</text>
+<text x="396.0" y="190.0" font-size="13" font-weight="400" text-anchor="start" fill="#666666">Windows Search index</text>
+<path fill="#b4b4b4" d="M396.0 199h248.0q4 0 4 4v14q0 4 -4 4h-248.0z"/>
+<text x="657.0" y="215.0" font-size="14" font-weight="600" text-anchor="start" fill="#191919">543 ms</text>
+</svg>
